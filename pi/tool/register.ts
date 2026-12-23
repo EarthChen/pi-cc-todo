@@ -14,9 +14,9 @@ import { TOOL_LABEL, TodoParamsSchema } from "./types.ts";
 export const DEFAULT_PROMPT_SNIPPET =
 	"Plan and track multi-step work (3+ phases/steps) in a live task list; skip 1-2 step requests";
 export const DEFAULT_PROMPT_GUIDELINES: string[] = [
-	"Proactively call todo(action:'create') BEFORE starting work spanning 3+ distinct steps/phases (e.g., multi-file audit/edits, investigate→fix→verify, or multiple requests in one prompt) — even if unasked; skip only for Q&A or 1-2 quick actions.",
-	"Mark at most one task in_progress (with present-continuous activeForm) before starting it, and mark it completed immediately when done — always complete the final task before writing your final response.",
-	"Never mark a task completed if tests fail, work is partial, or errors remain — keep it in_progress and add a blocker task instead.",
+	"Proactively call todo(action:'create') BEFORE work spanning 3+ distinct steps/phases (multi-file edits, investigate→fix→verify, or multi-part requests) — even unasked; skip Q&A or 1-2 quick actions.",
+	"Keep at most one task in_progress (with activeForm) while working, and mark completed immediately when done — always finish the final task before your final reply.",
+	"Never mark failed/partial work completed — keep it in_progress and add a blocker. When the plan changes or a route is dropped, immediately delete superseded tasks (or clear if replacing the whole plan).",
 ];
 
 function buildToolResult(
@@ -42,7 +42,7 @@ export function registerTodoTool(pi: ExtensionAPI, store: TodoStore): void {
 		name: TOOL_NAME,
 		label: TOOL_LABEL,
 		description:
-			"Manage a live task list for multi-step work (3+ distinct phases/steps; skip 1-2 step requests). Actions: create (single via subject or batch via tasks[]), update (id + field(s)), list, get, delete (obsolete only; finished lists auto-retire), clear.",
+			"Manage a live task list for multi-step work (3+ phases/steps; skip 1-2 step requests). Actions: create (subject or tasks[]), update, list, get, delete (id or ids[] for obsolete tasks; finished lists auto-retire), clear.",
 		promptSnippet: guidance.promptSnippet ?? DEFAULT_PROMPT_SNIPPET,
 		promptGuidelines: guidance.promptGuidelines ?? DEFAULT_PROMPT_GUIDELINES,
 		parameters: TodoParamsSchema,

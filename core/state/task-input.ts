@@ -23,6 +23,8 @@ export interface TaskMutationParams {
 	owner?: string;
 	metadata?: Record<string, unknown>;
 	id?: number;
+	/** Batch delete IDs. One-of with `id` on `delete`. */
+	ids?: number[];
 	includeDeleted?: boolean;
 	/** Batch create items. One-of with `subject` on `create`. */
 	tasks?: CreateTaskInput[];

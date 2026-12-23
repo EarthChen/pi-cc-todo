@@ -20,6 +20,7 @@ export const inputSchema = {
     action: { type: "string", enum: [...TASK_ACTIONS] },
     ...createFields,
     id,
+    ids: { ...ids, minItems: 1, description: "Batch delete task IDs; omit id." },
     status: { type: "string", enum: [...TASK_STATUSES] },
     addBlockedBy: ids,
     removeBlockedBy: ids,
@@ -35,4 +36,4 @@ export const inputSchema = {
 
 export type TodoInput = TaskMutationParams & { action: TaskAction };
 
-export const description = `Track the current session's work. For 3+ distinct steps, multiple requests, or an explicit planning request, start with create; skip for Q&A or quick work. Use subject for one task or tasks[] for a batch. Use list to recover the current tasks and update by id as work changes, keeping at most one task in_progress at a time. Mark a task completed only when done. Keep the completed steps visible until the batch finishes; completed batches are retired when the next run starts. Use get to inspect one task and delete for obsolete tasks.`;
+export const description = `Proactively call todo(action:"create") BEFORE starting work spanning 3+ distinct steps/phases (multi-file edits, investigate→fix→verify, or multi-part requests) — even if unasked; skip only for Q&A or 1-2 quick actions. Use subject for one task or tasks[] for a batch. Keep at most one task in_progress (with activeForm) while working, and mark completed immediately when done — always finish the final task before your final reply. Never mark failed/partial work completed — keep it in_progress and add a blocker. When the plan changes or a route is dropped, immediately delete superseded tasks (via id or ids[]) — or clear if replacing the whole plan — rather than leaving them open. Keep completed steps visible until the batch finishes; finished batches auto-retire on the next run. Use list to recover current tasks and get to inspect one task.`;

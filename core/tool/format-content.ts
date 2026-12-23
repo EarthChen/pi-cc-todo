@@ -40,23 +40,39 @@ export function formatContent(op: Op, state: TaskState): string {
 	switch (op.kind) {
 		case "create": {
 			// Defensive — each `op.taskIds` entry resolves on the success path.
-			return op.taskIds
-				.map((id) => {
-					const created = state.tasks.find((x) => x.id === id);
-					if (!created) return `Created #${id}`;
-					return `Created #${created.id}: ${sanitizeTerminalText(created.subject)} (pending)`;
-				})
-				.join("\n");
+			const lines = op.taskIds.map((id) => {
+				const created = state.tasks.find((x) => x.id === id);
+				if (!created) return `Created #${id}`;
+				return `Created #${created.id}: ${sanitizeTerminalText(created.subject)} (pending)`;
+			});
+			const createdIds = new Set(op.taskIds);
+			const priorOpen = state.tasks.filter(
+				(t) => !createdIds.has(t.id) && (t.status === "pending" || t.status === "in_progress"),
+			);
+			if (priorOpen.length > 0) {
+				lines.push(
+					"",
+					`Existing open tasks (${priorOpen.length}):`,
+					...priorOpen.map(formatListLine),
+					"If any are superseded by the new plan, delete them (id/ids) rather than leaving them open.",
+				);
+			}
+			return lines.join("\n");
 		}
 		case "update": {
 			if (!op.changed) {
 				return `No change: #${op.id} already matches the requested values (status: ${op.toStatus})`;
 			}
 			const transition = op.fromStatus !== op.toStatus ? ` (${op.fromStatus} → ${op.toStatus})` : "";
-			return `Updated #${op.id}${transition}`;
+			const head = `Updated #${op.id}${transition}`;
+			if (op.toStatus !== "in_progress") return head;
+			const otherActive = state.tasks.filter((t) => t.status === "in_progress" && t.id !== op.id);
+			if (otherActive.length === 0) return head;
+			const activeList = otherActive.map((t) => `#${t.id} ${sanitizeTerminalText(t.subject)}`).join(", ");
+			return `${head}\nNote: also in_progress: ${activeList} — complete, revert to pending, or delete if superseded.`;
 		}
 		case "delete":
-			return `Deleted #${op.id}: ${sanitizeTerminalText(op.subject)}`;
+			return op.deleted.map((item) => `Deleted #${item.id}: ${sanitizeTerminalText(item.subject)}`).join("\n");
 		case "clear":
 			return `Cleared ${op.count} tasks`;
 		case "list": {

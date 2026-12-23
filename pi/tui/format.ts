@@ -145,6 +145,14 @@ export function renderTodoCall(
 	) {
 		const subject = selectTaskSubjectById(state, args.id);
 		text += ` ${theme.fg("accent", subject ? sanitizeTerminalText(subject) : `#${args.id}`)}`;
+	} else if (action === "delete" && Array.isArray(args.ids)) {
+		const validIds = args.ids.filter((x): x is number => typeof x === "number" && Number.isFinite(x));
+		if (validIds.length === 1) {
+			const subject = selectTaskSubjectById(state, validIds[0]);
+			text += ` ${theme.fg("accent", subject ? sanitizeTerminalText(subject) : `#${validIds[0]}`)}`;
+		} else {
+			text += ` ${theme.fg("dim", `${args.ids.length} tasks`)}`;
+		}
 	} else if (action === "list" && typeof args.status === "string" && args.status) {
 		const label = isKnownStatus(args.status) ? formatStatusLabel(args.status) : sanitizeTerminalText(args.status);
 		text += ` ${theme.fg("muted", label)}`;
@@ -197,7 +205,7 @@ function echoedStatus(details: TaskDetails | undefined): TaskStatus | undefined 
 			candidate = params.status ?? details.tasks.find((t) => t.id === params.id)?.status;
 			break;
 		case "delete":
-			candidate = details.tasks.find((t) => t.id === params.id)?.status;
+			candidate = "deleted";
 			break;
 		case "list":
 		case "get":

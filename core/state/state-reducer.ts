@@ -13,7 +13,7 @@ import { detectCycle } from "./task-graph.ts";
 export type Op =
 	| { kind: "create"; taskIds: number[] }
 	| { kind: "update"; id: number; fromStatus: TaskStatus; toStatus: TaskStatus; changed: boolean }
-	| { kind: "delete"; id: number; subject: string }
+	| { kind: "delete"; deleted: Array<{ id: number; subject: string }> }
 	| { kind: "list"; statusFilter?: TaskStatus; includeDeleted: boolean }
 	| { kind: "get"; task: Task }
 	| { kind: "clear"; count: number; changed: boolean }
@@ -312,8 +312,13 @@ export function applyTaskMutation(state: TaskState, action: TaskAction, params: 
 				newTasks = stripDeletedDeps(newTasks, new Set([updated.id]));
 			}
 			const changed = taskChanged(current, updated);
+			const nextState = !changed
+				? state
+				: newStatus === "deleted" && !newTasks.some((t) => t.status !== "deleted")
+					? freshEmptyState()
+					: { tasks: newTasks, nextId: state.nextId };
 			return {
-				state: changed ? { tasks: newTasks, nextId: state.nextId } : state,
+				state: nextState,
 				op: {
 					kind: "update",
 					id: updated.id,
@@ -343,17 +348,45 @@ export function applyTaskMutation(state: TaskState, action: TaskAction, params: 
 		}
 
 		case "delete": {
-			if (params.id === undefined) return errorResult(state, "id required for delete");
-			const idx = state.tasks.findIndex((t) => t.id === params.id);
-			if (idx === -1) return errorResult(state, `#${params.id} not found`);
-			const current = state.tasks[idx];
-			if (current.status === "deleted") return errorResult(state, `#${current.id} is already deleted`);
-			const updated: Task = { ...current, status: "deleted" };
+			if (params.id !== undefined && params.ids !== undefined) {
+				return errorResult(state, "delete requires id or ids[], not both");
+			}
+			let rawIds: number[];
+			if (params.ids !== undefined) {
+				if (!Array.isArray(params.ids) || params.ids.length === 0) {
+					return errorResult(state, "ids[] must be non-empty");
+				}
+				rawIds = params.ids;
+			} else if (params.id !== undefined) {
+				rawIds = [params.id];
+			} else {
+				return errorResult(state, "id or ids[] required for delete");
+			}
+
+			const seen = new Set<number>();
+			const targets: Array<{ idx: number; task: Task }> = [];
+			for (const targetId of rawIds) {
+				if (typeof targetId !== "number" || !Number.isSafeInteger(targetId) || targetId < 1) {
+					return errorResult(state, `invalid task id: ${String(targetId)}`);
+				}
+				if (seen.has(targetId)) continue;
+				seen.add(targetId);
+				const idx = state.tasks.findIndex((t) => t.id === targetId);
+				if (idx === -1) return errorResult(state, `#${targetId} not found`);
+				const current = state.tasks[idx];
+				if (current.status === "deleted") return errorResult(state, `#${current.id} is already deleted`);
+				targets.push({ idx, task: current });
+			}
+
 			const newTasks = [...state.tasks];
-			newTasks[idx] = updated;
+			for (const { idx, task } of targets) {
+				newTasks[idx] = { ...task, status: "deleted" };
+			}
+			const stripped = stripDeletedDeps(newTasks, seen);
+			const hasVisible = stripped.some((t) => t.status !== "deleted");
 			return {
-				state: { tasks: stripDeletedDeps(newTasks, new Set([updated.id])), nextId: state.nextId },
-				op: { kind: "delete", id: updated.id, subject: updated.subject },
+				state: hasVisible ? { tasks: stripped, nextId: state.nextId } : freshEmptyState(),
+				op: { kind: "delete", deleted: targets.map(({ task }) => ({ id: task.id, subject: task.subject })) },
 			};
 		}
 

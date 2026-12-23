@@ -13,6 +13,7 @@ import { createExtensionHarness, extensionDir, loadModule, plainTheme } from "./
 const stateMod = await loadModule("core/state/state.ts");
 const reducer = await loadModule("core/state/state-reducer.ts");
 const graph = await loadModule("core/state/task-graph.ts");
+const formatContentMod = await loadModule("core/tool/format-content.ts");
 const sanitize = await loadModule("core/tool/sanitize.ts");
 const replay = await loadModule("pi/session/replay.ts");
 const overlayLayout = await loadModule("pi/tui/overlay-layout.ts");
@@ -149,6 +150,87 @@ test("clear on already empty state does not mark state changed", () => {
 	assert.equal(cleared.op.count, 0);
 	assert.equal(reducer.changesState(cleared.op), false);
 	assert.equal(cleared.state, empty);
+});
+
+test("delete supports atomic batch ids[] and resets empty lists cleanly", () => {
+	const base = {
+		tasks: [
+			{ id: 1, subject: "old active", status: "in_progress" },
+			{ id: 2, subject: "old dep", status: "pending", blockedBy: [1] },
+			{ id: 3, subject: "keep parallel", status: "pending", blockedBy: [2] },
+		],
+		nextId: 4,
+	};
+
+	// Validation errors are atomic and leave state unchanged.
+	assert.equal(reducer.applyTaskMutation(base, "delete", { id: 1, ids: [2] }).op.kind, "error");
+	assert.equal(reducer.applyTaskMutation(base, "delete", { ids: [] }).op.kind, "error");
+	assert.equal(reducer.applyTaskMutation(base, "delete", {}).op.kind, "error");
+	const missingOne = reducer.applyTaskMutation(base, "delete", { ids: [1, 99] });
+	assert.equal(missingOne.op.kind, "error");
+	assert.equal(missingOne.state, base);
+
+	// Batch delete deduplicates ids, strips dangling blockedBy from surviving tasks, and keeps monotonic nextId.
+	const batch = reducer.applyTaskMutation(base, "delete", { ids: [1, 2, 2] });
+	assert.equal(batch.op.kind, "delete");
+	assert.deepEqual(
+		batch.op.deleted.map((d) => d.id),
+		[1, 2],
+	);
+	assert.equal(batch.state.nextId, 4);
+	assert.equal(batch.state.tasks[2].status, "pending");
+	assert.equal(batch.state.tasks[2].blockedBy, undefined);
+	assert.equal(formatContentMod.formatContent(batch.op, batch.state), "Deleted #1: old active\nDeleted #2: old dep");
+
+	// Deleting the final visible task resets to fresh empty state so nextId restarts at 1.
+	const lastViaDelete = reducer.applyTaskMutation(batch.state, "delete", { id: 3 });
+	assert.equal(lastViaDelete.op.kind, "delete");
+	assert.deepEqual(lastViaDelete.state, { tasks: [], nextId: 1 });
+
+	// Updating the only visible task to status: "deleted" also resets cleanly.
+	const single = { tasks: [{ id: 5, subject: "only one", status: "pending" }], nextId: 6 };
+	const lastViaUpdate = reducer.applyTaskMutation(single, "update", { id: 5, status: "deleted" });
+	assert.equal(lastViaUpdate.op.kind, "update");
+	assert.deepEqual(lastViaUpdate.state, { tasks: [], nextId: 1 });
+});
+
+test("formatContent echoes prior open tasks on create and warns on concurrent in_progress updates", () => {
+	// Fresh batch create produces no extra open-task echo.
+	const first = reducer.applyTaskMutation(stateMod.freshEmptyState(), "create", {
+		tasks: [{ subject: "OSS upload" }, { subject: "Cluster load" }],
+	});
+	const firstText = formatContentMod.formatContent(first.op, first.state);
+	assert.equal(firstText.includes("Existing open tasks"), false);
+
+	// Mark #1 in_progress (only active task -> no concurrent warning).
+	const active1 = reducer.applyTaskMutation(first.state, "update", {
+		id: 1,
+		status: "in_progress",
+		activeForm: "Uploading",
+	});
+	const active1Text = formatContentMod.formatContent(active1.op, active1.state);
+	assert.equal(active1Text, "Updated #1 (pending → in_progress)");
+
+	// Pivoting to a new plan via create echoes the prior open tasks (#1, #2).
+	const pivot = reducer.applyTaskMutation(active1.state, "create", {
+		tasks: [{ subject: "Offline download" }, { subject: "Offline build" }],
+	});
+	const pivotText = formatContentMod.formatContent(pivot.op, pivot.state);
+	assert.match(pivotText, /Created #3: Offline download \(pending\)/);
+	assert.match(pivotText, /Existing open tasks \(2\):/);
+	assert.match(pivotText, /\[in_progress\] #1 OSS upload \(Uploading\)/);
+	assert.match(pivotText, /\[pending\] #2 Cluster load/);
+	assert.match(pivotText, /delete them \(id\/ids\)/);
+
+	// Starting #3 while #1 is still in_progress emits a concurrent in_progress reminder.
+	const active3 = reducer.applyTaskMutation(pivot.state, "update", { id: 3, status: "in_progress" });
+	const active3Text = formatContentMod.formatContent(active3.op, active3.state);
+	assert.match(active3Text, /^Updated #3 \(pending → in_progress\)\nNote: also in_progress: #1 OSS upload/);
+
+	// Completed-only prior tasks do not trigger the open-task echo on create.
+	const onlyCompleted = { tasks: [{ id: 1, subject: "done", status: "completed" }], nextId: 2 };
+	const afterDone = reducer.applyTaskMutation(onlyCompleted, "create", { subject: "next" });
+	assert.equal(formatContentMod.formatContent(afterDone.op, afterDone.state).includes("Existing open tasks"), false);
 });
 
 test("formatActiveForm omits control-only or whitespace-only values", () => {
@@ -326,6 +408,20 @@ test("renderTodoCall and renderTodoResult tolerate streaming and malformed input
 	assert.doesNotThrow(() => formatMod.renderTodoCall({ action: "create", subject: 123 }, plainTheme, empty));
 	assert.doesNotThrow(() => formatMod.renderTodoCall({ action: "list", status: "in_pr" }, plainTheme, empty));
 	assert.doesNotThrow(() => formatMod.renderTodoCall({ action: "crea\u001b[31m" }, plainTheme, empty));
+	const batchDeleteCall = formatMod.renderTodoCall({ action: "delete", ids: [1, 2, 3] }, plainTheme, empty).render(80)[0];
+	assert.match(batchDeleteCall, /× 3 tasks/);
+	const singleBatchDeleteCall = formatMod.renderTodoCall(
+		{ action: "delete", ids: [2] },
+		plainTheme,
+		{ tasks: [{ id: 2, subject: "Drop me", status: "pending" }], nextId: 3 },
+	).render(80)[0];
+	assert.match(singleBatchDeleteCall, /× Drop me/);
+	const emptyDeleteResult = formatMod.renderTodoResult(
+		{ details: { action: "delete", params: { ids: [1, 2] }, tasks: [], nextId: 1 } },
+		plainTheme,
+		false,
+	).render(80)[0];
+	assert.match(emptyDeleteResult, /⊘ deleted/);
 	assert.doesNotThrow(() =>
 		formatMod.renderTodoResult({ details: { action: "update", params: null, tasks: [{ id: 1, status: "bogus" }] } }, plainTheme, false),
 	);

@@ -228,7 +228,17 @@ def run_test(executable, home, workspace, model_port):
         turn(api, session, "New execution", [[todo("create", subject="Fresh batch")]])
         fresh = get(api, session)
         assert fresh == [{"id": 1, "subject": "Fresh batch", "status": "pending"}], fresh
-        print("Restart, per-session storage, compaction, next-run retirement and fresh ID reset: passed")
+        turn(api, session, "Pivot and batch delete", [
+            [todo("create", tasks=[{"subject": "Keep parallel"}, {"subject": "Drop old"}])],
+            [todo("delete", ids=[1, 3])],
+        ])
+        assert get(api, session) == [{"id": 2, "subject": "Keep parallel", "status": "pending"}]
+        turn(api, session, "Delete last visible task and restart at #1", [
+            [todo("delete", ids=[2])],
+            [todo("create", subject="Clean restart")],
+        ])
+        assert get(api, session) == [{"id": 1, "subject": "Clean restart", "status": "pending"}]
+        print("Restart, per-session storage, compaction, next-run retirement, batch delete and fresh ID reset: passed")
 
     configure(home, model_port, enabled=False)
     with service(executable, home, workspace) as api:

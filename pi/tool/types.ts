@@ -37,12 +37,10 @@ export const TodoParamsSchema = Type.Object({
 	}),
 	subject: Type.Optional(Type.String({ description: "Short imperative title (single create)." })),
 	description: Type.Optional(Type.String({ description: "Task details." })),
-	activeForm: Type.Optional(
-		Type.String({ description: "Present-continuous label while in_progress (e.g. 'running tests')." }),
-	),
+	activeForm: Type.Optional(Type.String({ description: "Present-continuous label while in_progress." })),
 	status: Type.Optional(
 		StringEnum(TASK_STATUSES, {
-			description: "Status (update: pending→in_progress→completed, or deleted) or list filter.",
+			description: "Status (update: pending→in_progress→completed/deleted) or list filter.",
 		}),
 	),
 	blockedBy: Type.Optional(Type.Array(TaskIdSchema, { description: "Prerequisite ids (create)." })),
@@ -53,10 +51,11 @@ export const TodoParamsSchema = Type.Object({
 		Type.Record(Type.String(), Type.Unknown(), { description: "Metadata (null deletes key on update)." }),
 	),
 	id: Type.Optional(Type.Integer({ description: "Task id (update/get/delete)." })),
+	ids: Type.Optional(Type.Array(TaskIdSchema, { description: "Batch delete ids (not with id)." })),
 	includeDeleted: Type.Optional(Type.Boolean({ description: "Include deleted in list." })),
 	tasks: Type.Optional(
 		Type.Array(CreateTaskInputSchema, {
-			description: "Batch create independent tasks (mutually exclusive with subject). For dependent steps, create prerequisites first or link via update addBlockedBy.",
+			description: "Batch create independent tasks (not with subject). Link dependencies after via update addBlockedBy.",
 		}),
 	),
 });
