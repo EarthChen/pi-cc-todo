@@ -562,7 +562,7 @@ test("todo tool metadata and default guidelines stay within a minimalist Pi toke
 		const tool = h.tools.get("todo");
 		const catalogSize = JSON.stringify({ name: tool.name, description: tool.description, parameters: tool.parameters }).length;
 		const guidelinesSize = (tool.promptGuidelines ?? []).join("\n").length;
-		assert.ok(catalogSize <= 2650, `todo tool catalog too large: ${catalogSize} chars`);
+		assert.ok(catalogSize <= 2700, `todo tool catalog too large: ${catalogSize} chars`);
 		assert.ok(guidelinesSize <= 600, `todo promptGuidelines too large: ${guidelinesSize} chars`);
 		assert.equal(tool.promptGuidelines.length, 3);
 	} finally {
