@@ -1,21 +1,35 @@
 import type { TodoParams } from "./types.ts";
 
 /**
- * Pi's `prepareArguments` hook: undo a double-encoded `tasks[]` before schema
- * validation. Some tool-call parsers (vLLM/LiteLLM-served GLM/Qwen-class models)
- * emit nested structures as JSON strings — `tasks` itself, or its items — the same
- * shape rpiv-ask-user-question decodes for `questions` (#244). Only a string at an
- * array/object position is decoded, and only when it parses to the expected shape;
- * anything else is passed through untouched so validation still reports the real
- * problem. Well-formed arguments are returned as-is.
+ * Pi's `prepareArguments` hook: undo double-encoded `tasks[]`, `updates[]`, or
+ * `ids[]` before schema validation. Some tool-call parsers (vLLM/LiteLLM-served
+ * GLM/Qwen-class models) emit nested structures as JSON strings — the array
+ * itself, or its items — the same shape rpiv-ask-user-question decodes for
+ * `questions` (#244). Only a string at an array/object position is decoded, and
+ * only when it parses to the expected shape; anything else is passed through
+ * untouched so validation still reports the real problem. Well-formed arguments
+ * are returned as-is.
  */
 export function prepareTodoArguments(args: unknown): TodoParams {
-	if (!isRecord(args) || args.tasks === undefined) return args as TodoParams;
-	const tasks = decodeArray(args.tasks);
-	if (!Array.isArray(tasks)) return args as TodoParams;
-	const decoded = tasks.map(decodeObject);
-	if (tasks === args.tasks && decoded.every((item, i) => item === tasks[i])) return args as TodoParams;
-	return { ...args, tasks: decoded } as unknown as TodoParams;
+	if (!isRecord(args)) return args as TodoParams;
+	const tasks = args.tasks !== undefined ? decodeObjectArray(args.tasks) : args.tasks;
+	const updates = args.updates !== undefined ? decodeObjectArray(args.updates) : args.updates;
+	const ids = args.ids !== undefined ? decodeArray(args.ids) : args.ids;
+	if (tasks === args.tasks && updates === args.updates && ids === args.ids) return args as TodoParams;
+	return {
+		...args,
+		...(args.tasks !== undefined ? { tasks } : {}),
+		...(args.updates !== undefined ? { updates } : {}),
+		...(args.ids !== undefined ? { ids } : {}),
+	} as unknown as TodoParams;
+}
+
+function decodeObjectArray(value: unknown): unknown {
+	const list = decodeArray(value);
+	if (!Array.isArray(list)) return value;
+	const decoded = list.map(decodeObject);
+	if (list === value && decoded.every((item, i) => item === list[i])) return value;
+	return decoded;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

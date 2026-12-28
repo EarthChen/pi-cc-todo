@@ -145,6 +145,18 @@ export function renderTodoCall(
 	) {
 		const subject = selectTaskSubjectById(state, args.id);
 		text += ` ${theme.fg("accent", subject ? sanitizeTerminalText(subject) : `#${args.id}`)}`;
+	} else if (action === "update" && Array.isArray(args.updates)) {
+		const single = args.updates.length === 1 ? args.updates[0] : undefined;
+		const firstId =
+			single && typeof single === "object" && typeof single.id === "number" && Number.isFinite(single.id)
+				? single.id
+				: undefined;
+		if (firstId !== undefined) {
+			const subject = selectTaskSubjectById(state, firstId);
+			text += ` ${theme.fg("accent", subject ? sanitizeTerminalText(subject) : `#${firstId}`)}`;
+		} else {
+			text += ` ${theme.fg("dim", `${args.updates.length} tasks`)}`;
+		}
 	} else if (action === "delete" && Array.isArray(args.ids)) {
 		const validIds = args.ids.filter((x): x is number => typeof x === "number" && Number.isFinite(x));
 		if (validIds.length === 1) {
@@ -201,9 +213,21 @@ function echoedStatus(details: TaskDetails | undefined): TaskStatus | undefined 
 		case "create":
 			candidate = details.tasks.at(-1)?.status;
 			break;
-		case "update":
+		case "update": {
+			if (Array.isArray(params.updates) && params.updates.length > 0) {
+				const statuses = new Set<TaskStatus>();
+				for (const item of params.updates) {
+					if (!item || typeof item !== "object") return undefined;
+					const itemStatus = item.status ?? details.tasks.find((t) => t.id === item.id)?.status;
+					if (!isKnownStatus(itemStatus)) return undefined;
+					statuses.add(itemStatus);
+				}
+				candidate = statuses.size === 1 ? [...statuses][0] : undefined;
+				break;
+			}
 			candidate = params.status ?? details.tasks.find((t) => t.id === params.id)?.status;
 			break;
+		}
 		case "delete":
 			candidate = "deleted";
 			break;

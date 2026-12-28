@@ -10,6 +10,19 @@ export interface CreateTaskInput {
 	metadata?: Record<string, unknown>;
 }
 
+/** One item in a batch update payload. */
+export interface UpdateTaskInput {
+	id: number;
+	subject?: string;
+	description?: string;
+	activeForm?: string;
+	status?: TaskStatus;
+	addBlockedBy?: number[];
+	removeBlockedBy?: number[];
+	owner?: string;
+	metadata?: Record<string, unknown>;
+}
+
 /** Input shared by the reducer and the host-specific tool adapters. */
 export interface TaskMutationParams {
 	[key: string]: unknown;
@@ -28,4 +41,6 @@ export interface TaskMutationParams {
 	includeDeleted?: boolean;
 	/** Batch create items. One-of with `subject` on `create`. */
 	tasks?: CreateTaskInput[];
+	/** Batch update items. One-of with `id` on `update`. */
+	updates?: UpdateTaskInput[];
 }

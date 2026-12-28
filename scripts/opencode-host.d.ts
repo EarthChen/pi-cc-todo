@@ -71,6 +71,14 @@ declare module "@opencode/plugin" {
 			get(input: { sessionID: string }): Promise<unknown>;
 			context(input: { sessionID: string }): Promise<ContextMessage[]>;
 			hook(
+				name: "context",
+				handler: (event: {
+					sessionID: string;
+					system: Array<{ type: "text"; text: string; metadata?: Record<string, unknown> }>;
+					tools?: Record<string, unknown>;
+				}) => void | Promise<void>,
+			): Promise<void>;
+			hook(
 				name: "experimental.step",
 				handler: (event: {
 					sessionID: string;

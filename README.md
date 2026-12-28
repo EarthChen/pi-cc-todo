@@ -92,8 +92,8 @@ Read-only, at `$XDG_CONFIG_HOME/pi-cc-todo/config.json` or
 ## Tool
 
 `todo` with actions `create` (one task, or several independent tasks via
-`tasks[]`), `update`, `list`, `get`, `delete` (single `id` or batch `ids[]`),
-`clear`.
+`tasks[]`), `update` (single `id` or atomic batch `updates[]`), `list`, `get`,
+`delete` (single `id` or batch `ids[]`), `clear`.
 
 Status machine: `pending → in_progress → completed`, plus `deleted` as a
 terminal tombstone (when deleting the last visible task leaves an empty list,

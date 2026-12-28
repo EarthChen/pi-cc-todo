@@ -31,6 +31,18 @@ const CreateTaskInputSchema = Type.Object({
 	metadata: Type.Optional(Type.Record(Type.String(), Type.Unknown())),
 });
 
+const UpdateTaskInputSchema = Type.Object({
+	id: TaskIdSchema,
+	subject: Type.Optional(Type.String()),
+	description: Type.Optional(Type.String()),
+	activeForm: Type.Optional(Type.String()),
+	status: Type.Optional(StringEnum(TASK_STATUSES)),
+	addBlockedBy: Type.Optional(Type.Array(TaskIdSchema)),
+	removeBlockedBy: Type.Optional(Type.Array(TaskIdSchema)),
+	owner: Type.Optional(Type.String()),
+	metadata: Type.Optional(Type.Record(Type.String(), Type.Unknown())),
+});
+
 export const TodoParamsSchema = Type.Object({
 	action: StringEnum(TASK_ACTIONS, {
 		description: "Required in every call.",
@@ -56,6 +68,11 @@ export const TodoParamsSchema = Type.Object({
 	tasks: Type.Optional(
 		Type.Array(CreateTaskInputSchema, {
 			description: "Batch create independent tasks (not with subject). Link dependencies after via update addBlockedBy.",
+		}),
+	),
+	updates: Type.Optional(
+		Type.Array(UpdateTaskInputSchema, {
+			description: "Batch update items (omit top-level id/fields).",
 		}),
 	),
 });

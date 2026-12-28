@@ -4,6 +4,7 @@ import { TOOL_NAME, type TaskAction, type TaskState } from "../../core/state/sta
 import { applyTaskMutation, changesState, type Op } from "../../core/state/state-reducer.ts";
 import type { TaskMutationParams } from "../../core/state/task-input.ts";
 import { formatContent } from "../../core/tool/format-content.ts";
+import { DEFAULT_PROMPT_GUIDELINES, DEFAULT_PROMPT_SNIPPET } from "../../core/tool/guidelines.ts";
 import { loadConfig, validateGuidanceFields } from "../config.ts";
 import { STATE_ENTRY_TYPE, type TaskDetails } from "../session/replay.ts";
 import { sid, type TodoStore } from "../session/store.ts";
@@ -11,13 +12,24 @@ import { renderTodoCall, renderTodoResult } from "../tui/format.ts";
 import { prepareTodoArguments } from "./normalize-params.ts";
 import { TOOL_LABEL, TodoParamsSchema } from "./types.ts";
 
-export const DEFAULT_PROMPT_SNIPPET =
-	"Plan and track multi-step work (3+ phases/steps) in a live task list; skip 1-2 step requests";
-export const DEFAULT_PROMPT_GUIDELINES: string[] = [
-	"Proactively call todo(action:'create') BEFORE work spanning 3+ distinct steps/phases (multi-file edits, investigate→fix→verify, or multi-part requests) — even unasked; skip Q&A or 1-2 quick actions.",
-	"Keep at most one task in_progress (with activeForm) while working, and mark completed immediately when done — always finish the final task before your final reply.",
-	"Never mark failed/partial work completed — keep it in_progress and add a blocker. When the plan changes or a route is dropped, immediately delete superseded tasks (or clear if replacing the whole plan).",
-];
+export { DEFAULT_PROMPT_GUIDELINES, DEFAULT_PROMPT_SNIPPET };
+
+function selectTodoTransition(op: Op, state: TaskState) {
+	if (op.kind !== "update" || !op.changed) return undefined;
+	const statusChanges = op.updates.filter((u) => u.changed && u.fromStatus !== u.toStatus);
+	if (statusChanges.length === 0) return undefined;
+	const completed = statusChanges.filter((u) => u.toStatus === "completed");
+	const started = statusChanges.filter((u) => u.fromStatus === "pending" && u.toStatus === "in_progress");
+	const chosen = completed.at(-1) ?? started.at(-1) ?? statusChanges.at(-1);
+	if (!chosen) return undefined;
+	return {
+		version: 1 as const,
+		id: chosen.id,
+		fromStatus: chosen.fromStatus,
+		toStatus: chosen.toStatus,
+		batchCompleted: chosen.toStatus === "completed" && selectIsBatchCompleted(state),
+	};
+}
 
 function buildToolResult(
 	action: TaskAction,
@@ -42,7 +54,7 @@ export function registerTodoTool(pi: ExtensionAPI, store: TodoStore): void {
 		name: TOOL_NAME,
 		label: TOOL_LABEL,
 		description:
-			"Manage a live task list for multi-step work (3+ phases/steps; skip 1-2 step requests). Actions: create (subject or tasks[]), update, list, get, delete (id or ids[] for obsolete tasks; finished lists auto-retire), clear.",
+			"Manage a live task list for multi-step work (3+ phases/steps; skip 1-2 step requests). Actions: create (subject or tasks[]), update (id or updates[]), list, get, delete (id or ids[] for obsolete tasks; finished lists auto-retire), clear.",
 		promptSnippet: guidance.promptSnippet ?? DEFAULT_PROMPT_SNIPPET,
 		promptGuidelines: guidance.promptGuidelines ?? DEFAULT_PROMPT_GUIDELINES,
 		parameters: TodoParamsSchema,
@@ -60,18 +72,13 @@ export function registerTodoTool(pi: ExtensionAPI, store: TodoStore): void {
 				pi.appendEntry(STATE_ENTRY_TYPE, toolResult.details);
 				store.setState(key, state);
 			}
-			if (op.kind !== "update" || !op.changed || op.fromStatus === op.toStatus) return toolResult;
+			const piCcTodoTransition = selectTodoTransition(op, state);
+			if (!piCcTodoTransition) return toolResult;
 			return {
 				...toolResult,
 				details: {
 					...toolResult.details,
-					piCcTodoTransition: {
-						version: 1,
-						id: op.id,
-						fromStatus: op.fromStatus,
-						toStatus: op.toStatus,
-						batchCompleted: op.toStatus === "completed" && selectIsBatchCompleted(state),
-					},
+					piCcTodoTransition,
 				},
 			};
 		},

@@ -209,7 +209,7 @@ test("retireCompletedTasks resets numbering on full sweep and prunes older items
 	assert.equal(reducer.retireCompletedTasks(sweptAll, 0), sweptAll, "already empty returns same reference");
 });
 
-test("reducer enforces state transitions and prepareTodoArguments decodes stringified tasks[]", () => {
+test("reducer enforces state transitions and prepareTodoArguments decodes stringified arrays", () => {
 	const state = stateWith([{ status: "completed" }]);
 	const rejected = reducer.applyTaskMutation(state, "update", { id: 1, status: "in_progress" });
 	assert.equal(rejected.op.kind, "error");
@@ -220,6 +220,18 @@ test("reducer enforces state transitions and prepareTodoArguments decodes string
 		tasks: JSON.stringify([JSON.stringify({ subject: "from string" })]),
 	});
 	assert.deepEqual(decoded.tasks, [{ subject: "from string" }]);
+
+	const decodedUpdates = normalize.prepareTodoArguments({
+		action: "update",
+		updates: JSON.stringify([JSON.stringify({ id: 1, status: "in_progress" })]),
+	});
+	assert.deepEqual(decodedUpdates.updates, [{ id: 1, status: "in_progress" }]);
+
+	const decodedIds = normalize.prepareTodoArguments({
+		action: "delete",
+		ids: JSON.stringify([1, 2]),
+	});
+	assert.deepEqual(decodedIds.ids, [1, 2]);
 });
 
 test("replayFromBranch prefers pi-cc-todo-state custom entries over stale toolResult messages", () => {
@@ -274,9 +286,39 @@ test("only the call that commits a status change returns a transient integration
 	assert.deepEqual(cue(finished), { version: 1, id: 2, fromStatus: "pending", toStatus: "completed", batchCompleted: true });
 	assert.equal(cue(await h.callTodo({ action: "update", id: 2, status: "completed" })), undefined);
 	assert.equal(cue(await h.callTodo({ action: "update", id: 2, status: "in_progress" })), undefined);
+
+	// Batch updates[] emits one v1 receipt prioritizing completion over start, and batchCompleted when finishing all.
+	await h.callTodo({ action: "clear" });
+	await h.callTodo({ action: "create", tasks: [{ subject: "a" }, { subject: "b" }, { subject: "c" }] });
+	const batchStart = await h.callTodo({
+		action: "update",
+		updates: [
+			{ id: 1, status: "in_progress" },
+			{ id: 2, status: "in_progress" },
+		],
+	});
+	assert.deepEqual(cue(batchStart), { version: 1, id: 2, fromStatus: "pending", toStatus: "in_progress", batchCompleted: false });
+	const batchSwitch = await h.callTodo({
+		action: "update",
+		updates: [
+			{ id: 1, status: "completed" },
+			{ id: 3, status: "in_progress" },
+		],
+	});
+	assert.deepEqual(cue(batchSwitch), { version: 1, id: 1, fromStatus: "in_progress", toStatus: "completed", batchCompleted: false });
+	assert.equal(cue(await h.callTodo({ action: "update", updates: [{ id: 2, activeForm: "working" }] })), undefined);
+	const batchFinish = await h.callTodo({
+		action: "update",
+		updates: [
+			{ id: 2, status: "completed" },
+			{ id: 3, status: "completed" },
+		],
+	});
+	assert.deepEqual(cue(batchFinish), { version: 1, id: 3, fromStatus: "in_progress", toStatus: "completed", batchCompleted: true });
+
 	const snapshots = h.branch.filter(entry => entry.type === "custom" && entry.customType === "pi-cc-todo-state");
 	assert(snapshots.length > 0 && snapshots.every(entry => entry.data.piCcTodoTransition === undefined));
-	assert.deepEqual(snapshots.at(-1).data.tasks.map(task => task.status), ["completed", "completed"]);
+	assert.deepEqual(snapshots.at(-1).data.tasks.map(task => task.status), ["completed", "completed", "completed"]);
 });
 
 test("unfinished multi-turn batch keeps full Todos (2/4) progress across runs", async () => {
@@ -468,7 +510,7 @@ test("todo tool metadata and default guidelines stay within a minimalist Pi toke
 		const tool = h.tools.get("todo");
 		const catalogSize = JSON.stringify({ name: tool.name, description: tool.description, parameters: tool.parameters }).length;
 		const guidelinesSize = (tool.promptGuidelines ?? []).join("\n").length;
-		assert.ok(catalogSize <= 2100, `todo tool catalog too large: ${catalogSize} chars`);
+		assert.ok(catalogSize <= 2650, `todo tool catalog too large: ${catalogSize} chars`);
 		assert.ok(guidelinesSize <= 600, `todo promptGuidelines too large: ${guidelinesSize} chars`);
 		assert.equal(tool.promptGuidelines.length, 3);
 	} finally {

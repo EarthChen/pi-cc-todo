@@ -60,16 +60,27 @@ export function formatContent(op: Op, state: TaskState): string {
 			return lines.join("\n");
 		}
 		case "update": {
-			if (!op.changed) {
-				return `No change: #${op.id} already matches the requested values (status: ${op.toStatus})`;
+			const lines = op.updates.map((u) => {
+				if (!u.changed) {
+					return `No change: #${u.id} already matches the requested values (status: ${u.toStatus})`;
+				}
+				const transition = u.fromStatus !== u.toStatus ? ` (${u.fromStatus} → ${u.toStatus})` : "";
+				return `Updated #${u.id}${transition}`;
+			});
+			const newlyStarted = op.updates.some(
+				(u) => u.changed && u.fromStatus !== "in_progress" && u.toStatus === "in_progress",
+			);
+			if (newlyStarted) {
+				const touchedIds = new Set(op.updates.map((u) => u.id));
+				const otherActive = state.tasks.filter((t) => t.status === "in_progress" && !touchedIds.has(t.id));
+				if (otherActive.length > 0) {
+					const activeList = otherActive.map((t) => `#${t.id} ${sanitizeTerminalText(t.subject)}`).join(", ");
+					lines.push(
+						`Note: also in_progress: ${activeList} — keep if still running in parallel; otherwise complete, revert to pending, or delete if superseded.`,
+					);
+				}
 			}
-			const transition = op.fromStatus !== op.toStatus ? ` (${op.fromStatus} → ${op.toStatus})` : "";
-			const head = `Updated #${op.id}${transition}`;
-			if (op.toStatus !== "in_progress") return head;
-			const otherActive = state.tasks.filter((t) => t.status === "in_progress" && t.id !== op.id);
-			if (otherActive.length === 0) return head;
-			const activeList = otherActive.map((t) => `#${t.id} ${sanitizeTerminalText(t.subject)}`).join(", ");
-			return `${head}\nNote: also in_progress: ${activeList} — complete, revert to pending, or delete if superseded.`;
+			return lines.join("\n");
 		}
 		case "delete":
 			return op.deleted.map((item) => `Deleted #${item.id}: ${sanitizeTerminalText(item.subject)}`).join("\n");

@@ -32,7 +32,12 @@ class Model(BaseHTTPRequestHandler):
 
     def do_POST(self):
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        tool_requests.put([tool.get("function", {}).get("name") for tool in request.get("tools", [])])
+        system_text = "\n".join(
+            str(msg.get("content", ""))
+            for msg in request.get("messages", [])
+            if msg.get("role") == "system"
+        )
+        tool_requests.put(([tool.get("function", {}).get("name") for tool in request.get("tools", [])], system_text))
         calls = model_replies.get_nowait() if not model_replies.empty() else []
         if calls:
             delta = {"tool_calls": [
@@ -168,9 +173,13 @@ def run_test(executable, home, workspace, model_port):
         api(f"/api/session/{session}/prompt", {"text": text})
         wait(api, session)
         assert model_replies.empty(), "The model did not reach every fixture step"
-        tools = tool_requests.get_nowait()
+        tools, system_text = tool_requests.get_nowait()
         other = "todowrite" if expected_tool == "todo" else "todo"
         assert expected_tool in tools and other not in tools, tools
+        if expected_tool == "todo":
+            assert "## Todo\n- Proactively call todo(action:'create')" in system_text, system_text[:300]
+        else:
+            assert "## Todo\n- Proactively call todo(action:'create')" not in system_text, system_text[:300]
 
     def todo(action, **fields):
         return "todo", {"action": action, **fields}
@@ -235,10 +244,26 @@ def run_test(executable, home, workspace, model_port):
         assert get(api, session) == [{"id": 2, "subject": "Keep parallel", "status": "pending"}]
         turn(api, session, "Delete last visible task and restart at #1", [
             [todo("delete", ids=[2])],
-            [todo("create", subject="Clean restart")],
+            [todo("create", tasks=[{"subject": "Parallel A"}, {"subject": "Parallel B"}, {"subject": "Combine"}])],
+            [todo("update", updates=[
+                {"id": 1, "status": "in_progress", "activeForm": "Running A"},
+                {"id": 2, "status": "in_progress", "activeForm": "Running B"},
+                {"id": 3, "addBlockedBy": [1, 2]},
+            ])],
         ])
-        assert get(api, session) == [{"id": 1, "subject": "Clean restart", "status": "pending"}]
-        print("Restart, per-session storage, compaction, next-run retirement, batch delete and fresh ID reset: passed")
+        parallel = get(api, session)
+        assert parallel == [
+            {"id": 1, "subject": "Parallel A", "status": "in_progress", "activeForm": "Running A"},
+            {"id": 2, "subject": "Parallel B", "status": "in_progress", "activeForm": "Running B"},
+            {"id": 3, "subject": "Combine", "status": "pending", "blockedBy": [1, 2]},
+        ], parallel
+        turn(api, session, "Reject invalid atomic batch update and complete batch", [
+            [todo("update", updates=[{"id": 1, "status": "completed"}, {"id": 99, "status": "completed"}])],
+            [todo("update", updates=[{"id": 1, "status": "completed"}, {"id": 2, "status": "completed"}, {"id": 3, "status": "completed"}])],
+        ])
+        done_parallel = get(api, session)
+        assert all(row["status"] == "completed" for row in done_parallel) and len(done_parallel) == 3, done_parallel
+        print("Restart, per-session storage, compaction, next-run retirement, batch delete, batch update and fresh ID reset: passed")
 
     configure(home, model_port, enabled=False)
     with service(executable, home, workspace) as api:

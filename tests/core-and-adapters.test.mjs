@@ -222,15 +222,143 @@ test("formatContent echoes prior open tasks on create and warns on concurrent in
 	assert.match(pivotText, /\[pending\] #2 Cluster load/);
 	assert.match(pivotText, /delete them \(id\/ids\)/);
 
-	// Starting #3 while #1 is still in_progress emits a concurrent in_progress reminder.
+	// Starting #3 while #1 is still in_progress emits a neutral concurrent in_progress reminder.
 	const active3 = reducer.applyTaskMutation(pivot.state, "update", { id: 3, status: "in_progress" });
 	const active3Text = formatContentMod.formatContent(active3.op, active3.state);
-	assert.match(active3Text, /^Updated #3 \(pending → in_progress\)\nNote: also in_progress: #1 OSS upload/);
+	assert.match(
+		active3Text,
+		/^Updated #3 \(pending → in_progress\)\nNote: also in_progress: #1 OSS upload — keep if still running in parallel; otherwise complete, revert to pending, or delete if superseded\.$/,
+	);
+
+	// Updating an already-active task's activeForm while another task is also in_progress does not re-nag.
+	const tweakActive3 = reducer.applyTaskMutation(active3.state, "update", {
+		id: 3,
+		activeForm: "Downloading offline assets",
+	});
+	assert.equal(formatContentMod.formatContent(tweakActive3.op, tweakActive3.state), "Updated #3");
 
 	// Completed-only prior tasks do not trigger the open-task echo on create.
 	const onlyCompleted = { tasks: [{ id: 1, subject: "done", status: "completed" }], nextId: 2 };
 	const afterDone = reducer.applyTaskMutation(onlyCompleted, "create", { subject: "next" });
 	assert.equal(formatContentMod.formatContent(afterDone.op, afterDone.state).includes("Existing open tasks"), false);
+});
+
+test("update supports atomic batch updates[] for multi-task switches and dependency chaining", () => {
+	const base = {
+		tasks: [
+			{ id: 1, subject: "Inspect", status: "in_progress", activeForm: "Inspecting" },
+			{ id: 2, subject: "Track A", status: "pending" },
+			{ id: 3, subject: "Track B", status: "pending" },
+			{ id: 4, subject: "Verify", status: "pending" },
+		],
+		nextId: 5,
+	};
+
+	// Structural & cross-item validation failures are atomic and leave state unchanged.
+	assert.equal(reducer.applyTaskMutation(base, "update", { id: 1, updates: [{ id: 2, status: "in_progress" }] }).op.kind, "error");
+	assert.equal(reducer.applyTaskMutation(base, "update", { updates: [] }).op.kind, "error");
+	assert.equal(reducer.applyTaskMutation(base, "update", {}).op.kind, "error");
+	assert.equal(
+		reducer.applyTaskMutation(base, "update", { status: "completed", updates: [{ id: 1, status: "completed" }] }).op.kind,
+		"error",
+	);
+	assert.equal(
+		reducer.applyTaskMutation(base, "update", {
+			updates: [
+				{ id: 2, status: "in_progress" },
+				{ id: 2, activeForm: "dup" },
+			],
+		}).op.kind,
+		"error",
+	);
+	const missingTail = reducer.applyTaskMutation(base, "update", {
+		updates: [
+			{ id: 1, status: "completed" },
+			{ id: 99, status: "in_progress" },
+		],
+	});
+	assert.equal(missingTail.op.kind, "error");
+	assert.equal(missingTail.state, base);
+
+	const crossCycle = reducer.applyTaskMutation(base, "update", {
+		updates: [
+			{ id: 2, addBlockedBy: [3] },
+			{ id: 3, addBlockedBy: [2] },
+		],
+	});
+	assert.equal(crossCycle.op.kind, "error");
+	assert.match(crossCycle.op.message, /cycle/);
+	assert.equal(crossCycle.state, base);
+
+	const deleteThenBlock = reducer.applyTaskMutation(base, "update", {
+		updates: [
+			{ id: 2, status: "deleted" },
+			{ id: 3, addBlockedBy: [2] },
+		],
+	});
+	assert.equal(deleteThenBlock.op.kind, "error");
+	assert.match(deleteThenBlock.op.message, /deleted/);
+	assert.equal(deleteThenBlock.state, base);
+
+	// Complete #1, start #2 and #3 in parallel, and wire #4 blockedBy [2, 3] in one atomic call.
+	const switched = reducer.applyTaskMutation(base, "update", {
+		updates: [
+			{ id: 1, status: "completed" },
+			{ id: 2, status: "in_progress", activeForm: "Running A" },
+			{ id: 3, status: "in_progress", activeForm: "Running B" },
+			{ id: 4, addBlockedBy: [2, 3] },
+		],
+	});
+	assert.equal(switched.op.kind, "update");
+	assert.equal(switched.op.changed, true);
+	assert.equal(switched.state.tasks[0].status, "completed");
+	assert.equal(switched.state.tasks[1].status, "in_progress");
+	assert.equal(switched.state.tasks[2].status, "in_progress");
+	assert.deepEqual(switched.state.tasks[3].blockedBy, [2, 3]);
+	// Intentional same-call parallel starts produce no redundant concurrent warning.
+	assert.equal(
+		formatContentMod.formatContent(switched.op, switched.state),
+		"Updated #1 (in_progress → completed)\nUpdated #2 (pending → in_progress)\nUpdated #3 (pending → in_progress)\nUpdated #4",
+	);
+
+	// Starting #4 in a later batch while #2 and #3 are untouched & still in_progress emits a neutral note.
+	const alsoStart4 = reducer.applyTaskMutation(switched.state, "update", {
+		updates: [{ id: 4, status: "in_progress" }],
+	});
+	const alsoStart4Text = formatContentMod.formatContent(alsoStart4.op, alsoStart4.state);
+	assert.match(alsoStart4Text, /Note: also in_progress: #2 Track A, #3 Track B — keep if still running in parallel/);
+
+	// Pure no-op batch leaves state untouched and changesState false.
+	const noopBatch = reducer.applyTaskMutation(switched.state, "update", {
+		updates: [
+			{ id: 2, status: "in_progress" },
+			{ id: 3, status: "in_progress" },
+		],
+	});
+	assert.equal(noopBatch.op.kind, "update");
+	assert.equal(noopBatch.op.changed, false);
+	assert.equal(reducer.changesState(noopBatch.op), false);
+	assert.equal(noopBatch.state, switched.state);
+
+	// Batch deleting all remaining visible tasks resets to fresh empty state.
+	const wipeAll = reducer.applyTaskMutation(
+		{
+			tasks: [
+				{ id: 1, subject: "one", status: "pending" },
+				{ id: 2, subject: "two", status: "in_progress" },
+			],
+			nextId: 3,
+		},
+		"update",
+		{
+			updates: [
+				{ id: 1, status: "deleted" },
+				{ id: 2, status: "deleted" },
+			],
+		},
+	);
+	assert.equal(wipeAll.op.kind, "update");
+	assert.deepEqual(wipeAll.state, { tasks: [], nextId: 1 });
 });
 
 test("formatActiveForm omits control-only or whitespace-only values", () => {
@@ -410,6 +538,22 @@ test("renderTodoCall and renderTodoResult tolerate streaming and malformed input
 	assert.doesNotThrow(() => formatMod.renderTodoCall({ action: "crea\u001b[31m" }, plainTheme, empty));
 	const batchDeleteCall = formatMod.renderTodoCall({ action: "delete", ids: [1, 2, 3] }, plainTheme, empty).render(80)[0];
 	assert.match(batchDeleteCall, /× 3 tasks/);
+	const batchUpdateCall = formatMod
+		.renderTodoCall(
+			{ action: "update", updates: [{ id: 1, status: "completed" }, { id: 2, status: "in_progress" }] },
+			plainTheme,
+			empty,
+		)
+		.render(80)[0];
+	assert.match(batchUpdateCall, /→ 2 tasks/);
+	const singleBatchUpdateCall = formatMod
+		.renderTodoCall(
+			{ action: "update", updates: [{ id: 2, status: "in_progress" }] },
+			plainTheme,
+			{ tasks: [{ id: 2, subject: "Run tests", status: "pending" }], nextId: 3 },
+		)
+		.render(80)[0];
+	assert.match(singleBatchUpdateCall, /→ Run tests/);
 	const singleBatchDeleteCall = formatMod.renderTodoCall(
 		{ action: "delete", ids: [2] },
 		plainTheme,
@@ -422,6 +566,42 @@ test("renderTodoCall and renderTodoResult tolerate streaming and malformed input
 		false,
 	).render(80)[0];
 	assert.match(emptyDeleteResult, /⊘ deleted/);
+	const uniformBatchUpdateResult = formatMod
+		.renderTodoResult(
+			{
+				details: {
+					action: "update",
+					params: { updates: [{ id: 1, status: "in_progress" }, { id: 2, status: "in_progress" }] },
+					tasks: [
+						{ id: 1, subject: "A", status: "in_progress" },
+						{ id: 2, subject: "B", status: "in_progress" },
+					],
+					nextId: 3,
+				},
+			},
+			plainTheme,
+			false,
+		)
+		.render(80)[0];
+	assert.match(uniformBatchUpdateResult, /◐ in progress/);
+	const mixedBatchUpdateResult = formatMod
+		.renderTodoResult(
+			{
+				details: {
+					action: "update",
+					params: { updates: [{ id: 1, status: "completed" }, { id: 2, status: "in_progress" }] },
+					tasks: [
+						{ id: 1, subject: "A", status: "completed" },
+						{ id: 2, subject: "B", status: "in_progress" },
+					],
+					nextId: 3,
+				},
+			},
+			plainTheme,
+			false,
+		)
+		.render(80)[0];
+	assert.equal(mixedBatchUpdateResult.trim(), "✓");
 	assert.doesNotThrow(() =>
 		formatMod.renderTodoResult({ details: { action: "update", params: null, tasks: [{ id: 1, status: "bogus" }] } }, plainTheme, false),
 	);
@@ -497,6 +677,20 @@ test("OpenCode Desktop GUI shows activeForm/blockedBy, normalizes event serverId
 	const row0 = list.children[0].props.renderRow(0);
 	assert.equal(row0.children[1].children[0].text, "#1 Build (Building app) ⛓ #9");
 	assert.doesNotThrow(() => list.children[0].props.renderRow(1));
+
+	// Multiple concurrent in_progress tasks show "+N" on the pill and highlight every active row.
+	const parallelTasks = [
+		{ id: 1, subject: "Build image", status: "in_progress", activeForm: "Building image" },
+		{ id: 2, subject: "Audit logs", status: "in_progress", activeForm: "Auditing logs" },
+		{ id: 3, subject: "Verify", status: "pending" },
+	];
+	const parallelPill = todoPill(parallelTasks, i18n);
+	assert.equal(parallelPill.label, "Building image  +1");
+	assert.equal(parallelPill.tone, "warning");
+	const parallelList = todoList(parallelTasks, i18n, { version: "2", dark: true, fills: new Map(), now: 0 });
+	assert.equal(parallelList.children[0].props.renderRow(0).props.fill, "#ffffff1a");
+	assert.equal(parallelList.children[0].props.renderRow(1).props.fill, "#ffffff1a");
+	assert.equal(parallelList.children[0].props.renderRow(2).props.fill, undefined);
 
 	const initWindow = loadGuiScript(initPath, {
 		"@opencode/plugin": { defineWindow: (setup) => setup },

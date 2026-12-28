@@ -10,9 +10,16 @@ import { detectCycle } from "./task-graph.ts";
  * `error` carries the message in-band so callers can pattern-match on
  * `op.kind === "error"` without a side-channel boolean.
  */
+export interface UpdateItemOp {
+	id: number;
+	fromStatus: TaskStatus;
+	toStatus: TaskStatus;
+	changed: boolean;
+}
+
 export type Op =
 	| { kind: "create"; taskIds: number[] }
-	| { kind: "update"; id: number; fromStatus: TaskStatus; toStatus: TaskStatus; changed: boolean }
+	| { kind: "update"; updates: UpdateItemOp[]; changed: boolean }
 	| { kind: "delete"; deleted: Array<{ id: number; subject: string }> }
 	| { kind: "list"; statusFilter?: TaskStatus; includeDeleted: boolean }
 	| { kind: "get"; task: Task }
@@ -51,7 +58,20 @@ function errorResult(state: TaskState, message: string): ApplyResult {
 /** Per-task create fields: on a batch they belong to each `tasks[]` item. */
 const BATCH_ITEM_FIELDS = ["description", "activeForm", "blockedBy", "owner", "metadata"] as const;
 
-function asCreateItem(value: unknown): TaskMutationParams | undefined {
+/** Per-task update fields: on a batch they belong to each `updates[]` item. */
+const BATCH_UPDATE_FIELDS = [
+	"subject",
+	"description",
+	"activeForm",
+	"status",
+	"blockedBy",
+	"addBlockedBy",
+	"removeBlockedBy",
+	"owner",
+	"metadata",
+] as const;
+
+function asMutationItem(value: unknown): TaskMutationParams | undefined {
 	if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
 	return value as TaskMutationParams;
 }
@@ -159,6 +179,112 @@ function taskChanged(before: Task, after: Task): boolean {
 	);
 }
 
+function applySingleUpdate(
+	tasks: Task[],
+	spec: TaskMutationParams,
+	label?: string,
+): { tasks: Task[]; item: UpdateItemOp } | { error: string } {
+	const prefix = label ? `${label}: ` : "";
+	if (spec.id === undefined) return { error: `${prefix}id required for update` };
+	if (typeof spec.id !== "number" || !Number.isSafeInteger(spec.id) || spec.id < 1) {
+		return { error: `${prefix}invalid task id: ${String(spec.id)}` };
+	}
+	if (spec.blockedBy !== undefined) {
+		return { error: `${prefix}use addBlockedBy or removeBlockedBy on update, not blockedBy` };
+	}
+	const idx = tasks.findIndex((t) => t.id === spec.id);
+	if (idx === -1) return { error: `${prefix}#${spec.id} not found` };
+	const current = tasks[idx];
+	if (current.status === "deleted") {
+		return { error: `${prefix}#${current.id} is deleted and cannot be updated` };
+	}
+
+	const hasMutation =
+		spec.subject !== undefined ||
+		spec.description !== undefined ||
+		spec.activeForm !== undefined ||
+		spec.status !== undefined ||
+		spec.owner !== undefined ||
+		spec.metadata !== undefined ||
+		(spec.addBlockedBy && spec.addBlockedBy.length > 0) ||
+		(spec.removeBlockedBy && spec.removeBlockedBy.length > 0);
+	if (!hasMutation) {
+		return {
+			error: `${prefix}update requires at least one mutable field: subject, description, activeForm, status, owner, metadata, addBlockedBy, or removeBlockedBy`,
+		};
+	}
+
+	if (spec.subject !== undefined && (typeof spec.subject !== "string" || !spec.subject.trim())) {
+		return { error: `${prefix}subject must be non-empty` };
+	}
+
+	let newStatus: TaskStatus = current.status;
+	if (spec.status !== undefined) {
+		if (!isTransitionValid(current.status, spec.status)) {
+			return { error: `${prefix}illegal transition ${current.status} → ${spec.status}` };
+		}
+		newStatus = spec.status;
+	}
+
+	let newBlockedBy = current.blockedBy ? [...current.blockedBy] : [];
+	if (spec.removeBlockedBy?.length) {
+		const toRemove = new Set(spec.removeBlockedBy);
+		newBlockedBy = newBlockedBy.filter((dep) => !toRemove.has(dep));
+	}
+	if (spec.addBlockedBy?.length) {
+		for (const dep of spec.addBlockedBy) {
+			if (dep === current.id) return { error: `${prefix}cannot block #${current.id} on itself` };
+			const depTask = tasks.find((t) => t.id === dep);
+			if (!depTask) return { error: `${prefix}addBlockedBy: #${dep} not found` };
+			if (depTask.status === "deleted") return { error: `${prefix}addBlockedBy: #${dep} is deleted` };
+			if (!newBlockedBy.includes(dep)) newBlockedBy.push(dep);
+		}
+		if (detectCycle(tasks, current.id, newBlockedBy)) {
+			return { error: `${prefix}addBlockedBy would create a cycle in the blockedBy graph` };
+		}
+	}
+
+	const newMetadata = mergeMetadata(current.metadata, spec.metadata);
+
+	const updated: Task = { ...current, status: newStatus };
+	if (spec.subject !== undefined) updated.subject = spec.subject;
+	if (spec.description !== undefined) {
+		if (spec.description) updated.description = spec.description;
+		else delete updated.description;
+	}
+	if (spec.activeForm !== undefined) {
+		if (spec.activeForm) updated.activeForm = spec.activeForm;
+		else delete updated.activeForm;
+	}
+	if (spec.owner !== undefined) {
+		if (spec.owner) updated.owner = spec.owner;
+		else delete updated.owner;
+	}
+	if (newBlockedBy.length) updated.blockedBy = newBlockedBy;
+	else delete updated.blockedBy;
+	if (newMetadata === undefined) delete updated.metadata;
+	else updated.metadata = newMetadata;
+
+	const changed = taskChanged(current, updated);
+	let nextTasks = tasks;
+	if (changed) {
+		nextTasks = [...tasks];
+		nextTasks[idx] = updated;
+		if (newStatus === "deleted") {
+			nextTasks = stripDeletedDeps(nextTasks, new Set([updated.id]));
+		}
+	}
+	return {
+		tasks: nextTasks,
+		item: {
+			id: updated.id,
+			fromStatus: current.status,
+			toStatus: newStatus,
+			changed,
+		},
+	};
+}
+
 /**
  * Pure reducer: (state, action, params) → (state, op). The caller owns
  * persistence and formats the result separately.
@@ -197,7 +323,7 @@ export function applyTaskMutation(state: TaskState, action: TaskAction, params: 
 				}
 				const items: Array<{ spec: TaskMutationParams; subject: string }> = [];
 				for (let i = 0; i < batch.length; i++) {
-					const spec = asCreateItem(batch[i]);
+					const spec = asMutationItem(batch[i]);
 					const subject = spec?.subject;
 					if (!spec || typeof subject !== "string" || !subject.trim()) {
 						return errorResult(state, `tasks[${i}]: subject required for create`);
@@ -229,103 +355,68 @@ export function applyTaskMutation(state: TaskState, action: TaskAction, params: 
 		}
 
 		case "update": {
-			if (params.id === undefined) return errorResult(state, "id required for update");
-			if (params.blockedBy !== undefined) {
-				return errorResult(state, "use addBlockedBy or removeBlockedBy on update, not blockedBy");
-			}
-			const idx = state.tasks.findIndex((t) => t.id === params.id);
-			if (idx === -1) return errorResult(state, `#${params.id} not found`);
-			const current = state.tasks[idx];
-			if (current.status === "deleted") {
-				return errorResult(state, `#${current.id} is deleted and cannot be updated`);
+			const batch = params.updates;
+			if (batch !== undefined && params.id !== undefined) {
+				return errorResult(state, "update requires id or updates[], not both");
 			}
 
-			const hasMutation =
-				params.subject !== undefined ||
-				params.description !== undefined ||
-				params.activeForm !== undefined ||
-				params.status !== undefined ||
-				params.owner !== undefined ||
-				params.metadata !== undefined ||
-				(params.addBlockedBy && params.addBlockedBy.length > 0) ||
-				(params.removeBlockedBy && params.removeBlockedBy.length > 0);
-			if (!hasMutation)
-				return errorResult(
-					state,
-					"update requires at least one mutable field: subject, description, activeForm, status, owner, metadata, addBlockedBy, or removeBlockedBy",
-				);
-
-			if (params.subject !== undefined && (typeof params.subject !== "string" || !params.subject.trim())) {
-				return errorResult(state, "subject must be non-empty");
-			}
-
-			let newStatus: TaskStatus = current.status;
-			if (params.status !== undefined) {
-				if (!isTransitionValid(current.status, params.status)) {
-					return errorResult(state, `illegal transition ${current.status} → ${params.status}`);
+			if (batch !== undefined) {
+				const topLevel = BATCH_UPDATE_FIELDS.filter((field) => params[field] !== undefined);
+				if (topLevel.length) {
+					return errorResult(
+						state,
+						`update with updates[] takes ${topLevel.join(", ")} on each item, not at the top level`,
+					);
 				}
-				newStatus = params.status;
-			}
-
-			let newBlockedBy = current.blockedBy ? [...current.blockedBy] : [];
-			if (params.removeBlockedBy?.length) {
-				const toRemove = new Set(params.removeBlockedBy);
-				newBlockedBy = newBlockedBy.filter((dep) => !toRemove.has(dep));
-			}
-			if (params.addBlockedBy?.length) {
-				for (const dep of params.addBlockedBy) {
-					if (dep === current.id) return errorResult(state, `cannot block #${current.id} on itself`);
-					const depTask = state.tasks.find((t) => t.id === dep);
-					if (!depTask) return errorResult(state, `addBlockedBy: #${dep} not found`);
-					if (depTask.status === "deleted") return errorResult(state, `addBlockedBy: #${dep} is deleted`);
-					if (!newBlockedBy.includes(dep)) newBlockedBy.push(dep);
+				if (!Array.isArray(batch) || batch.length === 0) {
+					return errorResult(state, "updates[] must be non-empty");
 				}
-				if (detectCycle(state.tasks, current.id, newBlockedBy)) {
-					return errorResult(state, "addBlockedBy would create a cycle in the blockedBy graph");
+				const seen = new Set<number>();
+				let workingTasks = state.tasks;
+				const results: UpdateItemOp[] = [];
+				let anyChanged = false;
+				let anyDeleted = false;
+				for (let i = 0; i < batch.length; i++) {
+					const spec = asMutationItem(batch[i]);
+					if (!spec) return errorResult(state, `updates[${i}]: object with id required`);
+					if (typeof spec.id === "number" && Number.isSafeInteger(spec.id) && spec.id >= 1) {
+						if (seen.has(spec.id)) {
+							return errorResult(state, `updates[${i}]: duplicate id #${spec.id} in updates[]`);
+						}
+						seen.add(spec.id);
+					}
+					const outcome = applySingleUpdate(workingTasks, spec, `updates[${i}]`);
+					if ("error" in outcome) return errorResult(state, outcome.error);
+					workingTasks = outcome.tasks;
+					results.push(outcome.item);
+					if (outcome.item.changed) {
+						anyChanged = true;
+						if (outcome.item.toStatus === "deleted") anyDeleted = true;
+					}
 				}
+				const nextState = !anyChanged
+					? state
+					: anyDeleted && !workingTasks.some((t) => t.status !== "deleted")
+						? freshEmptyState()
+						: { tasks: workingTasks, nextId: state.nextId };
+				return {
+					state: nextState,
+					op: { kind: "update", updates: results, changed: anyChanged },
+				};
 			}
 
-			const newMetadata = mergeMetadata(current.metadata, params.metadata);
-
-			const updated: Task = { ...current, status: newStatus };
-			if (params.subject !== undefined) updated.subject = params.subject;
-			if (params.description !== undefined) {
-				if (params.description) updated.description = params.description;
-				else delete updated.description;
-			}
-			if (params.activeForm !== undefined) {
-				if (params.activeForm) updated.activeForm = params.activeForm;
-				else delete updated.activeForm;
-			}
-			if (params.owner !== undefined) {
-				if (params.owner) updated.owner = params.owner;
-				else delete updated.owner;
-			}
-			if (newBlockedBy.length) updated.blockedBy = newBlockedBy;
-			else delete updated.blockedBy;
-			if (newMetadata === undefined) delete updated.metadata;
-			else updated.metadata = newMetadata;
-
-			let newTasks = [...state.tasks];
-			newTasks[idx] = updated;
-			if (newStatus === "deleted") {
-				newTasks = stripDeletedDeps(newTasks, new Set([updated.id]));
-			}
-			const changed = taskChanged(current, updated);
-			const nextState = !changed
+			if (params.id === undefined) return errorResult(state, "id or updates[] required for update");
+			const outcome = applySingleUpdate(state.tasks, params);
+			if ("error" in outcome) return errorResult(state, outcome.error);
+			const { item, tasks: nextTasks } = outcome;
+			const nextState = !item.changed
 				? state
-				: newStatus === "deleted" && !newTasks.some((t) => t.status !== "deleted")
+				: item.toStatus === "deleted" && !nextTasks.some((t) => t.status !== "deleted")
 					? freshEmptyState()
-					: { tasks: newTasks, nextId: state.nextId };
+					: { tasks: nextTasks, nextId: state.nextId };
 			return {
 				state: nextState,
-				op: {
-					kind: "update",
-					id: updated.id,
-					fromStatus: current.status,
-					toStatus: newStatus,
-					changed,
-				},
+				op: { kind: "update", updates: [item], changed: item.changed },
 			};
 		}
 

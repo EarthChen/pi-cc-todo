@@ -5,9 +5,11 @@ import { selectIsBatchCompleted, selectVisibleTasks } from "./shared/state/selec
 import { cloneTaskState, freshEmptyState, isTaskState, TOOL_NAME, type TaskState } from "./shared/state/state.ts";
 import { applyTaskMutation, changesState, retireCompletedTasks } from "./shared/state/state-reducer.ts";
 import { formatContent } from "./shared/tool/format-content.ts";
+import { formatSystemGuidelines } from "./shared/tool/guidelines.ts";
 import { sanitizeTerminalText } from "./shared/tool/sanitize.ts";
 
 const snapshotKey = "opencodeTodo";
+const systemGuidelines = formatSystemGuidelines();
 
 type Snapshot = {
   version: 1;
@@ -111,6 +113,12 @@ export default Plugin.define({
         console.warn("opencode-todo: could not publish an update", error);
       }
     }
+
+    await ctx.session.hook("context", (event) => {
+      if (Array.isArray(event.system) && event.tools && Object.hasOwn(event.tools, TOOL_NAME)) {
+        event.system.push({ type: "text", text: systemGuidelines });
+      }
+    });
 
     await ctx.session.hook("experimental.step", async ({ sessionID, first, messages }) => {
       if (!retire || !first) return;
