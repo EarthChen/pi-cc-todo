@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.4.2 - 2026-12-28
+
+- **Atomic batch mutations & parallel workflows (`core/`)**:
+  - Add atomic batch `update(updates[])` supporting all mutable fields (including multi-task status switches and batch `addBlockedBy`/`removeBlockedBy` chaining) with cross-item cycle detection, duplicate-ID guards, and all-or-nothing rollback.
+  - Add atomic batch `delete(ids[])` with deduplication and dangling dependency stripping, and reset state to `{ tasks: [], nextId: 1 }` whenever deleting the last visible task via `delete` or `update(status: "deleted")`.
+  - Allow optional initial `status: "pending" | "in_progress"` on single and batch `create` (rejecting `"completed"`/`"deleted"` and enforcing item-level `blockedBy`/field guards on `tasks[]`), so newly created batches can start active immediately.
+  - Echo pre-existing open (`pending`/`in_progress`) tasks on `create` to surface superseded plans, and emit a neutral concurrent `in_progress` note only when newly activating a task while untouched older tasks remain `in_progress`.
+- **Two-entry timing & post-discovery nudge (`core/`, `pi/`, `opencode-todo/`)**:
+  - Centralize default guidelines in `core/tool/guidelines.ts`: allow multiple `in_progress` tasks when genuinely working in parallel, and guide creating todos up front when steps are clear or after brief discovery before fanning out.
+  - Add an ephemeral, one-shot post-discovery `<system-reminder>` on Turn/Step 3 when two non-`todo` tool turns complete with no todo list yet (zero persistence, prompt-cache safe, silent for 1–2 turn Q&A and already-tracked runs).
+- **Pi & OpenCode parity (`pi/`, `@tarnish233/opencode-todo` 0.1.5)**:
+  - Decode double-encoded `updates[]` and `ids[]` alongside `tasks[]` in Pi's `prepareTodoArguments`, render batch `update`/`delete` cards cleanly in Pi TUI, and keep `piCcTodoTransition` v1 receipts compatible with `pi-cc-clawd` (including `create` starting in `in_progress` and batch `updates[]`).
+  - Inject the shared static `## Todo` guidelines into OpenCode's `context` hook whenever `todo` is enabled in `event.tools`, bringing OpenCode proactive triggering in line with Pi.
+
 ## 0.4.1 - 2026-12-23
 
 - **Clean batch-retirement reset (`core/`)**: When a finished batch retires with `keepCompleted: 0` (default), clear completed tasks and reset `nextId` back to `1` (even if the retired batch had `blockedBy` dependencies), keeping numbering fresh across batches and preventing snapshot bloat in long sessions. When `keepCompleted > 0`, prune older completed items and stale tombstones while preserving monotonic `nextId`.
