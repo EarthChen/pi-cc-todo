@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.3 - 2026-12-28
+
+- Reject batch fields on the wrong action. `clear` with `ids[]` now reports an error and leaves the list intact; use `delete` to remove specific tasks.
+- Validate single and batch updates against the final dependency graph. Valid dependency reversals work in either order, and adding a dependency on a task deleted in the same batch rejects the whole batch.
+- Keep the post-discovery reminder available when only completed history remains. Pi only adds the reminder when `todo` is available to the model.
+- OpenCode (`@tarnish233/opencode-todo` 0.1.6) reads the discovery snapshot at the start of the run or on a cache miss, instead of on every step.
+
 ## 0.4.2 - 2026-12-28
 
 - **Atomic batch mutations & parallel workflows (`core/`)**:

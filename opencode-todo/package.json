@@ -1,6 +1,6 @@
 {
   "name": "@tarnish233/opencode-todo",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "description": "Session tasks in OpenCode's native desktop and terminal interfaces",
   "type": "module",
   "license": "MIT",
