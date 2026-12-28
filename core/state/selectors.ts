@@ -5,6 +5,11 @@ export function selectVisibleTasks(state: TaskState): readonly Task[] {
 	return state.tasks.filter((t) => t.status !== "deleted");
 }
 
+/** Whether a plan still has work to do, even when completed tasks stay visible. */
+export function selectHasOpenTasks(state: TaskState): boolean {
+	return state.tasks.some((task) => task.status === "pending" || task.status === "in_progress");
+}
+
 /** Group visible tasks by status. */
 export interface TasksByStatus {
 	pending: readonly Task[];

@@ -126,6 +126,9 @@ export function createExtensionHarness({ sessionId = "fg-session", idle = true }
 		registerTool(def) {
 			tools.set(def.name, def);
 		},
+		getActiveTools() {
+			return [...tools.keys()];
+		},
 		registerCommand(name, def) {
 			commands.set(name, def);
 		},

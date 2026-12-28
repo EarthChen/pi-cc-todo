@@ -66,17 +66,17 @@ class Model(BaseHTTPRequestHandler):
         self.wfile.write(b"data: [DONE]\n\n")
 
 
-def configure(home, model_port, enabled):
+def configure(home, model_port, enabled, options=None):
     config = home / "config/opencode/opencode.json"
     config.parent.mkdir(parents=True, exist_ok=True)
     plugins = config.parent / "plugins"
     plugins.mkdir(exist_ok=True)
     entry = plugins / "opencode-todo"
-    if enabled:
+    if enabled and options is None:
         entry.symlink_to(PLUGIN, target_is_directory=True)
     else:
-        entry.unlink()
-    config.write_text(json.dumps({
+        entry.unlink(missing_ok=True)
+    settings = {
         "model": "todo-fixture/fixture",
         "providers": {"todo-fixture": {
             "package": "@opencode/ai/providers/openai-compatible",
@@ -84,7 +84,10 @@ def configure(home, model_port, enabled):
             "models": {"fixture": {"name": "Todo fixture", "limit": {"context": 64000, "output": 4096}}},
         }},
         "experimental": {"todo": True},
-    }))
+    }
+    if enabled and options is not None:
+        settings["plugins"] = [{"package": str(PLUGIN), "options": options}]
+    config.write_text(json.dumps(settings))
 
 
 @contextmanager
@@ -210,6 +213,9 @@ def run_test(executable, home, workspace, model_port):
         verify = next(row["id"] for row in created if row["subject"] == "Verify")
         turn(api, session, "Reject a dependency cycle", [[todo("update", id=2, addBlockedBy=[verify])]])
         assert get(api, session) == created
+        rejected_clear = turn(api, session, "Reject a selective clear", [[todo("clear", ids=[2])]])
+        assert "ids[] is only supported on delete" in rejected_clear[-1][2]
+        assert get(api, session) == created
         fork = api(f"/api/session/{session}/fork", {})["data"]["id"]
         assert get(api, fork) == created
         plugins = api("/api/plugin" + scope)["data"]
@@ -293,6 +299,26 @@ def run_test(executable, home, workspace, model_port):
     with service(executable, home, workspace) as api:
         turn(api, session, "Native Todo restored", expected_tool="todowrite")
         print("Native Todo restored when the plugin is disabled: passed")
+
+    retained_home = home / "retained"
+    configure(retained_home, model_port, enabled=True, options={"keepCompleted": 1})
+    with service(executable, retained_home, workspace) as api:
+        session = api("/api/session", {"title": "Retained Todo fixture", "model": MODEL})["data"]["id"]
+        turn(api, session, "Finish a previous task", [
+            [todo("create", subject="Previous task")],
+            [todo("update", id=1, status="completed")],
+        ])
+        discovery = [[("glob", {"pattern": "*"})], [("glob", {"pattern": "*.md"})]]
+        observed = turn(api, session, "Explore a new project", discovery)
+        assert len(observed) == 3
+        assert 'todo(action:"create")' in observed[2][2]
+        assert get(api, session) == [{"id": 1, "subject": "Previous task", "status": "completed"}]
+
+        turn(api, session, "Start another task", [[todo("create", subject="Unfinished task")]])
+        observed = turn(api, session, "Explore while the task is open", discovery)
+        assert len(observed) == 3
+        assert 'todo(action:"create")' not in observed[2][2]
+        print("Completed history allows the discovery reminder; open plans suppress it: passed")
 
 
 if __name__ == "__main__":

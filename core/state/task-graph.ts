@@ -1,36 +1,24 @@
 import type { Task } from "./state.ts";
 
 /**
- * Detect whether setting `taskId`'s `blockedBy` list to `nextBlockedBy` would
- * create a dependency cycle involving `taskId`.
- *
- * Pure of any module state: replaces `taskId`'s outgoing edges with
- * `nextBlockedBy` (honoring any prior `removeBlockedBy` in the same update)
- * and checks whether `taskId` is reachable from any edge in `nextBlockedBy`.
+ * Detect whether `taskId` is part of a cycle in the candidate graph. Ignore
+ * deleted tasks and unrelated cycles that may be present in older snapshots.
  */
-export function detectCycle(taskList: readonly Task[], taskId: number, nextBlockedBy: readonly number[]): boolean {
-	const edges = new Map<number, readonly number[]>();
-	for (const t of taskList) {
-		if (t.id !== taskId && t.status !== "deleted" && t.blockedBy?.length) {
-			edges.set(t.id, t.blockedBy);
-		}
-	}
+export function detectCycle(taskId: number, findTask: (id: number) => Task | undefined): boolean {
+	const task = findTask(taskId);
+	if (!task || task.status === "deleted" || !task.blockedBy?.length) return false;
 
 	const visited = new Set<number>();
 	const reachesTarget = (node: number): boolean => {
 		if (node === taskId) return true;
 		if (visited.has(node)) return false;
 		visited.add(node);
-		for (const nb of edges.get(node) ?? []) {
-			if (reachesTarget(nb)) return true;
-		}
-		return false;
+		const prerequisite = findTask(node);
+		if (prerequisite?.status === "deleted") return false;
+		return prerequisite?.blockedBy?.some(reachesTarget) ?? false;
 	};
 
-	for (const dep of nextBlockedBy) {
-		if (reachesTarget(dep)) return true;
-	}
-	return false;
+	return task.blockedBy.some(reachesTarget);
 }
 
 /**

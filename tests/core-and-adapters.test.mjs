@@ -96,6 +96,17 @@ test("reducer rejects cross-action parameter misuse instead of silently dropping
 	});
 	assert.equal(batchWithItemAddBlockedBy.op.kind, "error");
 	assert.match(batchWithItemAddBlockedBy.op.message, /tasks\[0\]: use blockedBy on create/);
+
+	for (const [action, params, message] of [
+		["clear", { ids: [2] }, /ids\[\].*delete/],
+		["create", { subject: "third", updates: [{ id: 1, status: "completed" }] }, /updates\[\].*update/],
+		["delete", { id: 2, tasks: [{ subject: "third" }] }, /tasks\[\].*create/],
+	]) {
+		const invalid = reducer.applyTaskMutation(state, action, params);
+		assert.equal(invalid.op.kind, "error");
+		assert.match(invalid.op.message, message);
+		assert.equal(invalid.state, state);
+	}
 });
 
 test("create supports optional initial status pending or in_progress on single and batch calls", () => {
@@ -345,15 +356,13 @@ test("update supports atomic batch updates[] for multi-task switches and depende
 	assert.match(crossCycle.op.message, /cycle/);
 	assert.equal(crossCycle.state, base);
 
-	const deleteThenBlock = reducer.applyTaskMutation(base, "update", {
-		updates: [
-			{ id: 2, status: "deleted" },
-			{ id: 3, addBlockedBy: [2] },
-		],
-	});
-	assert.equal(deleteThenBlock.op.kind, "error");
-	assert.match(deleteThenBlock.op.message, /deleted/);
-	assert.equal(deleteThenBlock.state, base);
+	const deleteAndBlock = [{ id: 2, status: "deleted" }, { id: 3, addBlockedBy: [2] }];
+	for (const updates of [deleteAndBlock, deleteAndBlock.toReversed()]) {
+		const rejected = reducer.applyTaskMutation(base, "update", { updates });
+		assert.equal(rejected.op.kind, "error");
+		assert.match(rejected.op.message, /addBlockedBy: #2 is deleted/);
+		assert.equal(rejected.state, base);
+	}
 
 	// Complete #1, start #2 and #3 in parallel, and wire #4 blockedBy [2, 3] in one atomic call.
 	const switched = reducer.applyTaskMutation(base, "update", {
@@ -414,6 +423,34 @@ test("update supports atomic batch updates[] for multi-task switches and depende
 	);
 	assert.equal(wipeAll.op.kind, "update");
 	assert.deepEqual(wipeAll.state, { tasks: [], nextId: 1 });
+});
+
+test("batch update validates dependencies and reports changes using the final graph", () => {
+	const base = {
+		tasks: [
+			{ id: 1, subject: "A", status: "pending", blockedBy: [2] },
+			{ id: 2, subject: "B", status: "pending" },
+		],
+		nextId: 3,
+	};
+	const reverseEdge = [{ id: 2, addBlockedBy: [1] }, { id: 1, removeBlockedBy: [2] }];
+	for (const updates of [reverseEdge, reverseEdge.toReversed()]) {
+		const result = reducer.applyTaskMutation(base, "update", { updates });
+		assert.equal(result.op.kind, "update");
+		assert.equal(result.state.tasks[0].blockedBy, undefined);
+		assert.deepEqual(result.state.tasks[1].blockedBy, [1]);
+		assert.ok(result.op.updates.every((item) => item.changed));
+	}
+
+	const deleteAndUnblock = [{ id: 2, status: "deleted" }, { id: 1, removeBlockedBy: [2] }];
+	for (const updates of [deleteAndUnblock, deleteAndUnblock.toReversed()]) {
+		const result = reducer.applyTaskMutation(base, "update", { updates });
+		assert.equal(result.op.kind, "update");
+		assert.equal(result.state.tasks[0].blockedBy, undefined);
+		assert.equal(result.state.tasks[1].status, "deleted");
+		assert.ok(result.op.updates.every((item) => item.changed));
+	}
+	assert.deepEqual(base.tasks[0].blockedBy, [2]);
 });
 
 test("formatActiveForm omits control-only or whitespace-only values", () => {

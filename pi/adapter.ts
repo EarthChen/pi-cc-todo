@@ -27,7 +27,7 @@
  */
 
 import type { ExtensionAPI, ExtensionUIContext } from "@earendil-works/pi-coding-agent";
-import { selectIsBatchCompleted, selectVisibleTasks } from "../core/state/selectors.ts";
+import { selectHasOpenTasks, selectIsBatchCompleted, selectVisibleTasks } from "../core/state/selectors.ts";
 import { TOOL_NAME } from "../core/state/state.ts";
 import { retireCompletedTasks } from "../core/state/state-reducer.ts";
 import { POST_DISCOVERY_NUDGE, POST_DISCOVERY_NUDGE_TOOL_TURNS } from "../core/tool/guidelines.ts";
@@ -253,7 +253,7 @@ export default function (pi: ExtensionAPI, importOverlay?: TodoOverlayImporter) 
 		if (id === undefined) return;
 		const run = discoveryRuns.get(id);
 		if (!run || run.nudged || run.sawTodo || run.toolTurns < POST_DISCOVERY_NUDGE_TOOL_TURNS) return;
-		if (selectVisibleTasks(store.getState(id)).length > 0) return;
+		if (!pi.getActiveTools().includes(TOOL_NAME) || selectHasOpenTasks(store.getState(id))) return;
 		if (!Array.isArray(event.messages) || event.messages.length === 0) return;
 		const lastIdx = event.messages.length - 1;
 		const last = event.messages[lastIdx];

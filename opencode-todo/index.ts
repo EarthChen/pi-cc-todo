@@ -1,7 +1,7 @@
 import { Plugin } from "@opencode/plugin";
 import { pluginID, TodoRpc, type VisibleTask } from "./rpc.ts";
 import { description, inputSchema, type TodoInput } from "./tool.ts";
-import { selectIsBatchCompleted, selectVisibleTasks } from "./shared/state/selectors.ts";
+import { selectHasOpenTasks, selectIsBatchCompleted, selectVisibleTasks } from "./shared/state/selectors.ts";
 import { cloneTaskState, freshEmptyState, isTaskState, TOOL_NAME, type TaskState } from "./shared/state/state.ts";
 import { applyTaskMutation, changesState, retireCompletedTasks } from "./shared/state/state-reducer.ts";
 import { formatContent } from "./shared/tool/format-content.ts";
@@ -20,7 +20,7 @@ type DiscoveryRun = {
   steps: number;
   sawTodo: boolean;
   nudged: boolean;
-  hasTasks: boolean;
+  hasOpenTasks: boolean;
 };
 
 function appendNudgeToTrailingToolMessage(messages: Array<Record<string, unknown>>): boolean {
@@ -167,7 +167,7 @@ export default Plugin.define({
         !run ||
         run.nudged ||
         run.sawTodo ||
-        run.hasTasks ||
+        run.hasOpenTasks ||
         run.steps < POST_DISCOVERY_NUDGE_TOOL_TURNS + 1
       ) {
         return;
@@ -179,6 +179,13 @@ export default Plugin.define({
     });
 
     await ctx.session.hook("experimental.step", async ({ sessionID, first, messages }) => {
+      const run = first ? undefined : discoveryRuns.get(sessionID);
+      if (run) {
+        run.steps++;
+        trackRun(sessionID, run);
+        return;
+      }
+
       await serial(sessionID, async () => {
         let current = (await load(sessionID)).snapshot;
         if (retire && first && selectIsBatchCompleted(current)) {
@@ -191,12 +198,11 @@ export default Plugin.define({
             await notify(sessionID);
           }
         }
-        const prev = first ? undefined : discoveryRuns.get(sessionID);
         trackRun(sessionID, {
-          steps: prev ? prev.steps + 1 : 1,
-          sawTodo: prev?.sawTodo ?? false,
-          nudged: prev?.nudged ?? false,
-          hasTasks: selectVisibleTasks(current).length > 0,
+          steps: 1,
+          sawTodo: false,
+          nudged: false,
+          hasOpenTasks: selectHasOpenTasks(current),
         });
       });
     });
@@ -252,10 +258,7 @@ export default Plugin.define({
 
             const { state, op } = applyTaskMutation(current, input.action, input);
             const run = discoveryRuns.get(sessionID);
-            if (run) {
-              run.sawTodo = true;
-              run.hasTasks = selectVisibleTasks(state).length > 0;
-            }
+            if (run) run.sawTodo = true;
             if (op.kind === "error") throw new Error(op.message);
             const content = formatContent(op, state);
             if (!changesState(op)) return { content };

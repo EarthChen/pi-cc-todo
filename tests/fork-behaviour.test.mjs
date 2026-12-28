@@ -554,6 +554,39 @@ test("post-discovery nudge fires once after two non-todo tool turns and stays si
 	assert.equal(await h.emit("context", { messages: makeMessages() }), undefined);
 });
 
+test("post-discovery nudge ignores retained completed tasks and respects Pi's active tools", async () => {
+	const { restore } = withConfig({ keepCompleted: 1 });
+	try {
+		const h = await setupExtension();
+		const toolResults = [{ role: "toolResult", toolName: "read", content: [{ type: "text", text: "file body" }] }];
+		const discover = async () => {
+			for (const turnIndex of [0, 1]) await h.emit("turn_end", { turnIndex, toolResults });
+		};
+
+		await h.emit("agent_start");
+		await h.callTodo({ action: "create", subject: "Previous request" });
+		await h.callTodo({ action: "update", id: 1, status: "completed" });
+		await h.emit("agent_settled", { aborted: false });
+
+		await h.emit("agent_start");
+		await discover();
+		h.pi.getActiveTools = () => ["read"];
+		assert.equal(await h.emit("context", { messages: toolResults }), undefined);
+		h.pi.getActiveTools = () => ["read", "todo"];
+		const nudged = await h.emit("context", { messages: toolResults });
+		assert.match(nudged?.messages[0].content.at(-1).text, /todo\(action:"create"\)/);
+		assert.ok(h.renderOverlay()[0].includes("Todos (1/1)"));
+
+		await h.callTodo({ action: "create", subject: "Unfinished request" });
+		await h.emit("agent_settled", { aborted: false });
+		await h.emit("agent_start");
+		await discover();
+		assert.equal(await h.emit("context", { messages: toolResults }), undefined);
+	} finally {
+		restore();
+	}
+});
+
 test("todo tool metadata and default guidelines stay within a minimalist Pi token budget", () => {
 	const { restore } = withConfig({});
 	try {
