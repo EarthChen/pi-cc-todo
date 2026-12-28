@@ -1,5 +1,5 @@
 import { type Static, type TUnsafe, Type } from "typebox";
-import { TASK_ACTIONS, TASK_STATUSES } from "../../core/state/state.ts";
+import { CREATE_TASK_STATUSES, TASK_ACTIONS, TASK_STATUSES } from "../../core/state/state.ts";
 
 /**
  * A `{ type: "string", enum }` schema, the form Google's API and other providers accept where
@@ -26,7 +26,8 @@ const CreateTaskInputSchema = Type.Object({
 	subject: Type.String(),
 	description: Type.Optional(Type.String()),
 	activeForm: Type.Optional(Type.String()),
-	blockedBy: Type.Optional(Type.Array(TaskIdSchema, { description: "Existing ids only (not same-batch items)." })),
+	status: Type.Optional(StringEnum(CREATE_TASK_STATUSES)),
+	blockedBy: Type.Optional(Type.Array(TaskIdSchema, { description: "Existing ids only." })),
 	owner: Type.Optional(Type.String()),
 	metadata: Type.Optional(Type.Record(Type.String(), Type.Unknown())),
 });
@@ -52,7 +53,7 @@ export const TodoParamsSchema = Type.Object({
 	activeForm: Type.Optional(Type.String({ description: "Present-continuous label while in_progress." })),
 	status: Type.Optional(
 		StringEnum(TASK_STATUSES, {
-			description: "Status (update: pending→in_progress→completed/deleted) or list filter.",
+			description: "Status (create: pending/in_progress; update/list).",
 		}),
 	),
 	blockedBy: Type.Optional(Type.Array(TaskIdSchema, { description: "Prerequisite ids (create)." })),
@@ -67,7 +68,7 @@ export const TodoParamsSchema = Type.Object({
 	includeDeleted: Type.Optional(Type.Boolean({ description: "Include deleted in list." })),
 	tasks: Type.Optional(
 		Type.Array(CreateTaskInputSchema, {
-			description: "Batch create independent tasks (not with subject). Link dependencies after via update addBlockedBy.",
+			description: "Batch create items (omit top-level subject/fields); add deps via update.",
 		}),
 	),
 	updates: Type.Optional(

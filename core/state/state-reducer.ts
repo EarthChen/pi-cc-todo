@@ -1,6 +1,13 @@
 import type { TaskMutationParams } from "./task-input.ts";
 import { isTransitionValid } from "./invariants.ts";
-import { freshEmptyState, type Task, type TaskAction, type TaskState, type TaskStatus } from "./state.ts";
+import {
+	freshEmptyState,
+	type CreateTaskStatus,
+	type Task,
+	type TaskAction,
+	type TaskState,
+	type TaskStatus,
+} from "./state.ts";
 import { detectCycle } from "./task-graph.ts";
 
 /**
@@ -56,7 +63,7 @@ function errorResult(state: TaskState, message: string): ApplyResult {
 }
 
 /** Per-task create fields: on a batch they belong to each `tasks[]` item. */
-const BATCH_ITEM_FIELDS = ["description", "activeForm", "blockedBy", "owner", "metadata"] as const;
+const BATCH_ITEM_FIELDS = ["description", "activeForm", "status", "blockedBy", "owner", "metadata"] as const;
 
 /** Per-task update fields: on a batch they belong to each `updates[]` item. */
 const BATCH_UPDATE_FIELDS = [
@@ -89,11 +96,18 @@ function mergeMetadata(
 	return Object.keys(merged).length ? merged : undefined;
 }
 
-function buildCreatedTask(id: number, spec: TaskMutationParams, subject: string): Task {
+function validateCreateStatus(status: unknown, label?: string): { status: CreateTaskStatus } | { error: string } {
+	if (status === undefined) return { status: "pending" };
+	if (status === "pending" || status === "in_progress") return { status };
+	const prefix = label ? `${label}: ` : "";
+	return { error: `${prefix}create status must be pending or in_progress (got ${String(status)})` };
+}
+
+function buildCreatedTask(id: number, spec: TaskMutationParams, subject: string, status: CreateTaskStatus): Task {
 	const newTask: Task = {
 		id,
 		subject,
-		status: "pending",
+		status,
 	};
 	if (spec.description) newTask.description = spec.description;
 	if (spec.activeForm) newTask.activeForm = spec.activeForm;
@@ -296,9 +310,6 @@ function applySingleUpdate(
 export function applyTaskMutation(state: TaskState, action: TaskAction, params: TaskMutationParams): ApplyResult {
 	switch (action) {
 		case "create": {
-			if (params.status !== undefined) {
-				return errorResult(state, "status cannot be set on create; new tasks always start as pending");
-			}
 			if (params.addBlockedBy !== undefined || params.removeBlockedBy !== undefined) {
 				return errorResult(state, "use blockedBy on create, not addBlockedBy/removeBlockedBy");
 			}
@@ -321,21 +332,26 @@ export function applyTaskMutation(state: TaskState, action: TaskAction, params: 
 				if (batch.length === 0) {
 					return errorResult(state, "tasks[] must be non-empty");
 				}
-				const items: Array<{ spec: TaskMutationParams; subject: string }> = [];
+				const items: Array<{ spec: TaskMutationParams; subject: string; status: CreateTaskStatus }> = [];
 				for (let i = 0; i < batch.length; i++) {
 					const spec = asMutationItem(batch[i]);
 					const subject = spec?.subject;
 					if (!spec || typeof subject !== "string" || !subject.trim()) {
 						return errorResult(state, `tasks[${i}]: subject required for create`);
 					}
-					items.push({ spec, subject });
+					if (spec.addBlockedBy !== undefined || spec.removeBlockedBy !== undefined) {
+						return errorResult(state, `tasks[${i}]: use blockedBy on create, not addBlockedBy/removeBlockedBy`);
+					}
+					const checkedStatus = validateCreateStatus(spec.status, `tasks[${i}]`);
+					if ("error" in checkedStatus) return errorResult(state, checkedStatus.error);
+					items.push({ spec, subject, status: checkedStatus.status });
 				}
 				const siblingIds = new Set(items.map((_, i) => state.nextId + i));
 				for (const item of items) {
 					const blockedError = validateCreateBlockedBy(state, item.spec.blockedBy, siblingIds);
 					if (blockedError) return errorResult(state, blockedError);
 				}
-				const created = items.map((item, i) => buildCreatedTask(state.nextId + i, item.spec, item.subject));
+				const created = items.map((item, i) => buildCreatedTask(state.nextId + i, item.spec, item.subject, item.status));
 				return {
 					state: { tasks: [...state.tasks, ...created], nextId: state.nextId + created.length },
 					op: { kind: "create", taskIds: created.map((t) => t.id) },
@@ -345,9 +361,11 @@ export function applyTaskMutation(state: TaskState, action: TaskAction, params: 
 			if (typeof params.subject !== "string" || !params.subject.trim()) {
 				return errorResult(state, "subject required for create");
 			}
+			const checkedStatus = validateCreateStatus(params.status);
+			if ("error" in checkedStatus) return errorResult(state, checkedStatus.error);
 			const blockedError = validateCreateBlockedBy(state, params.blockedBy, new Set());
 			if (blockedError) return errorResult(state, blockedError);
-			const newTask = buildCreatedTask(state.nextId, params, params.subject);
+			const newTask = buildCreatedTask(state.nextId, params, params.subject, checkedStatus.status);
 			return {
 				state: { tasks: [...state.tasks, newTask], nextId: state.nextId + 1 },
 				op: { kind: "create", taskIds: [newTask.id] },

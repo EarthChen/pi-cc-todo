@@ -95,8 +95,9 @@ Read-only, at `$XDG_CONFIG_HOME/pi-cc-todo/config.json` or
 `tasks[]`), `update` (single `id` or atomic batch `updates[]`), `list`, `get`,
 `delete` (single `id` or batch `ids[]`), `clear`.
 
-Status machine: `pending → in_progress → completed`, plus `deleted` as a
-terminal tombstone (when deleting the last visible task leaves an empty list,
+Status machine: `pending → in_progress → completed` (new tasks default to
+`pending`, or may start directly as `in_progress` on `create`), plus `deleted` as
+a terminal tombstone (when deleting the last visible task leaves an empty list,
 numbering resets to `#1`). `completed → in_progress` is rejected. `blockedBy`
 rejects dangling ids, deleted dependencies, self-blocks, and cycles before
 anything is written. Creating tasks while prior open tasks exist echoes those

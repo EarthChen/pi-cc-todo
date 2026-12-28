@@ -210,9 +210,12 @@ function echoedStatus(details: TaskDetails | undefined): TaskStatus | undefined 
 	const params = (details.params && typeof details.params === "object" ? details.params : {}) as TaskMutationParams;
 	let candidate: unknown;
 	switch (details.action) {
-		case "create":
-			candidate = details.tasks.at(-1)?.status;
+		case "create": {
+			const count = Array.isArray(params.tasks) && params.tasks.length > 0 ? params.tasks.length : 1;
+			const created = details.tasks.slice(-count);
+			candidate = created.some((t) => t.status === "in_progress") ? "in_progress" : created.at(-1)?.status;
 			break;
+		}
 		case "update": {
 			if (Array.isArray(params.updates) && params.updates.length > 0) {
 				const statuses = new Set<TaskStatus>();

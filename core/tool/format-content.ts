@@ -43,7 +43,7 @@ export function formatContent(op: Op, state: TaskState): string {
 			const lines = op.taskIds.map((id) => {
 				const created = state.tasks.find((x) => x.id === id);
 				if (!created) return `Created #${id}`;
-				return `Created #${created.id}: ${sanitizeTerminalText(created.subject)} (pending)`;
+				return `Created #${created.id}: ${sanitizeTerminalText(created.subject)} (${created.status})`;
 			});
 			const createdIds = new Set(op.taskIds);
 			const priorOpen = state.tasks.filter(

@@ -316,9 +316,27 @@ test("only the call that commits a status change returns a transient integration
 	});
 	assert.deepEqual(cue(batchFinish), { version: 1, id: 3, fromStatus: "in_progress", toStatus: "completed", batchCompleted: true });
 
+	// Creating tasks with initial status "in_progress" emits a pending→in_progress start receipt; pending-only emits undefined.
+	await h.callTodo({ action: "clear" });
+	const createdPendingOnly = await h.callTodo({ action: "create", tasks: [{ subject: "wait" }] });
+	assert.equal(cue(createdPendingOnly), undefined);
+	await h.callTodo({ action: "clear" });
+	const createdActive = await h.callTodo({
+		action: "create",
+		tasks: [{ subject: "start now", status: "in_progress" }, { subject: "next" }],
+	});
+	assert.deepEqual(cue(createdActive), { version: 1, id: 1, fromStatus: "pending", toStatus: "in_progress", batchCompleted: false });
+	await h.callTodo({
+		action: "update",
+		updates: [
+			{ id: 1, status: "completed" },
+			{ id: 2, status: "completed" },
+		],
+	});
+
 	const snapshots = h.branch.filter(entry => entry.type === "custom" && entry.customType === "pi-cc-todo-state");
 	assert(snapshots.length > 0 && snapshots.every(entry => entry.data.piCcTodoTransition === undefined));
-	assert.deepEqual(snapshots.at(-1).data.tasks.map(task => task.status), ["completed", "completed", "completed"]);
+	assert.deepEqual(snapshots.at(-1).data.tasks.map(task => task.status), ["completed", "completed"]);
 });
 
 test("unfinished multi-turn batch keeps full Todos (2/4) progress across runs", async () => {

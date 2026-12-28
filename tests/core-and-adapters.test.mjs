@@ -62,13 +62,68 @@ test("reducer rejects cross-action parameter misuse instead of silently dropping
 	assert.equal(updateWithBlockedBy.op.kind, "error");
 	assert.match(updateWithBlockedBy.op.message, /addBlockedBy/);
 
-	const createWithStatus = reducer.applyTaskMutation(state, "create", { subject: "third", status: "in_progress" });
-	assert.equal(createWithStatus.op.kind, "error");
-	assert.match(createWithStatus.op.message, /status cannot be set on create/);
+	const createWithCompleted = reducer.applyTaskMutation(state, "create", { subject: "third", status: "completed" });
+	assert.equal(createWithCompleted.op.kind, "error");
+	assert.match(createWithCompleted.op.message, /create status must be pending or in_progress/);
+
+	const createWithDeleted = reducer.applyTaskMutation(state, "create", { subject: "third", status: "deleted" });
+	assert.equal(createWithDeleted.op.kind, "error");
+	assert.match(createWithDeleted.op.message, /create status must be pending or in_progress/);
 
 	const createWithAddBlockedBy = reducer.applyTaskMutation(state, "create", { subject: "third", addBlockedBy: [1] });
 	assert.equal(createWithAddBlockedBy.op.kind, "error");
 	assert.match(createWithAddBlockedBy.op.message, /use blockedBy on create/);
+
+	const batchWithTopStatus = reducer.applyTaskMutation(state, "create", {
+		status: "in_progress",
+		tasks: [{ subject: "third" }],
+	});
+	assert.equal(batchWithTopStatus.op.kind, "error");
+	assert.match(batchWithTopStatus.op.message, /takes status on each item/);
+
+	const batchWithInvalidItemStatus = reducer.applyTaskMutation(state, "create", {
+		tasks: [
+			{ subject: "ok", status: "in_progress" },
+			{ subject: "bad", status: "completed" },
+		],
+	});
+	assert.equal(batchWithInvalidItemStatus.op.kind, "error");
+	assert.match(batchWithInvalidItemStatus.op.message, /tasks\[1\]: create status must be pending or in_progress/);
+	assert.equal(batchWithInvalidItemStatus.state, state);
+
+	const batchWithItemAddBlockedBy = reducer.applyTaskMutation(state, "create", {
+		tasks: [{ subject: "bad", addBlockedBy: [1] }],
+	});
+	assert.equal(batchWithItemAddBlockedBy.op.kind, "error");
+	assert.match(batchWithItemAddBlockedBy.op.message, /tasks\[0\]: use blockedBy on create/);
+});
+
+test("create supports optional initial status pending or in_progress on single and batch calls", () => {
+	const single = reducer.applyTaskMutation(stateMod.freshEmptyState(), "create", {
+		subject: "Start now",
+		status: "in_progress",
+		activeForm: "Starting now",
+	});
+	assert.equal(single.op.kind, "create");
+	assert.equal(single.state.tasks[0].status, "in_progress");
+	assert.equal(formatContentMod.formatContent(single.op, single.state), "Created #1: Start now (in_progress)");
+
+	const batch = reducer.applyTaskMutation(stateMod.freshEmptyState(), "create", {
+		tasks: [
+			{ subject: "Track A", status: "in_progress", activeForm: "Running A" },
+			{ subject: "Track B", status: "in_progress", activeForm: "Running B" },
+			{ subject: "Verify" },
+		],
+	});
+	assert.equal(batch.op.kind, "create");
+	assert.deepEqual(
+		batch.state.tasks.map((t) => t.status),
+		["in_progress", "in_progress", "pending"],
+	);
+	assert.equal(
+		formatContentMod.formatContent(batch.op, batch.state),
+		"Created #1: Track A (in_progress)\nCreated #2: Track B (in_progress)\nCreated #3: Verify (pending)",
+	);
 });
 
 test("create deduplicates blockedBy and normalizes metadata consistently with update", () => {
@@ -566,6 +621,24 @@ test("renderTodoCall and renderTodoResult tolerate streaming and malformed input
 		false,
 	).render(80)[0];
 	assert.match(emptyDeleteResult, /⊘ deleted/);
+	const batchCreateActiveResult = formatMod
+		.renderTodoResult(
+			{
+				details: {
+					action: "create",
+					params: { tasks: [{ subject: "A", status: "in_progress" }, { subject: "B" }] },
+					tasks: [
+						{ id: 1, subject: "A", status: "in_progress" },
+						{ id: 2, subject: "B", status: "pending" },
+					],
+					nextId: 3,
+				},
+			},
+			plainTheme,
+			false,
+		)
+		.render(80)[0];
+	assert.match(batchCreateActiveResult, /◐ in progress/);
 	const uniformBatchUpdateResult = formatMod
 		.renderTodoResult(
 			{

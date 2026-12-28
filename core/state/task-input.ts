@@ -1,10 +1,11 @@
-import type { TaskStatus } from "./state.ts";
+import type { CreateTaskStatus, TaskStatus } from "./state.ts";
 
 /** One item in a batch create payload. */
 export interface CreateTaskInput {
 	subject: string;
 	description?: string;
 	activeForm?: string;
+	status?: CreateTaskStatus;
 	blockedBy?: number[];
 	owner?: string;
 	metadata?: Record<string, unknown>;

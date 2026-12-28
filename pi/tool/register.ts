@@ -15,6 +15,19 @@ import { TOOL_LABEL, TodoParamsSchema } from "./types.ts";
 export { DEFAULT_PROMPT_GUIDELINES, DEFAULT_PROMPT_SNIPPET };
 
 function selectTodoTransition(op: Op, state: TaskState) {
+	if (op.kind === "create") {
+		const startedId = op.taskIds
+			.filter((id) => state.tasks.find((t) => t.id === id)?.status === "in_progress")
+			.at(-1);
+		if (startedId === undefined) return undefined;
+		return {
+			version: 1 as const,
+			id: startedId,
+			fromStatus: "pending" as const,
+			toStatus: "in_progress" as const,
+			batchCompleted: false,
+		};
+	}
 	if (op.kind !== "update" || !op.changed) return undefined;
 	const statusChanges = op.updates.filter((u) => u.changed && u.fromStatus !== u.toStatus);
 	if (statusChanges.length === 0) return undefined;

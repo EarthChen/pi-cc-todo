@@ -11,6 +11,9 @@ export const TOOL_NAME = "todo";
 export const TASK_STATUSES = ["pending", "in_progress", "completed", "deleted"] as const;
 export type TaskStatus = (typeof TASK_STATUSES)[number];
 
+export const CREATE_TASK_STATUSES = ["pending", "in_progress"] as const;
+export type CreateTaskStatus = (typeof CREATE_TASK_STATUSES)[number];
+
 export const TASK_ACTIONS = ["create", "update", "list", "get", "delete", "clear"] as const;
 export type TaskAction = (typeof TASK_ACTIONS)[number];
 

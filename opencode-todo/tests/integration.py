@@ -254,12 +254,12 @@ def run_test(executable, home, workspace, model_port):
         assert get(api, session) == [{"id": 2, "subject": "Keep parallel", "status": "pending"}]
         turn(api, session, "Delete last visible task and restart at #1", [
             [todo("delete", ids=[2])],
-            [todo("create", tasks=[{"subject": "Parallel A"}, {"subject": "Parallel B"}, {"subject": "Combine"}])],
-            [todo("update", updates=[
-                {"id": 1, "status": "in_progress", "activeForm": "Running A"},
-                {"id": 2, "status": "in_progress", "activeForm": "Running B"},
-                {"id": 3, "addBlockedBy": [1, 2]},
+            [todo("create", tasks=[
+                {"subject": "Parallel A", "status": "in_progress", "activeForm": "Running A"},
+                {"subject": "Parallel B", "status": "in_progress", "activeForm": "Running B"},
+                {"subject": "Combine"},
             ])],
+            [todo("update", updates=[{"id": 3, "addBlockedBy": [1, 2]}])],
         ])
         parallel = get(api, session)
         assert parallel == [
@@ -267,7 +267,8 @@ def run_test(executable, home, workspace, model_port):
             {"id": 2, "subject": "Parallel B", "status": "in_progress", "activeForm": "Running B"},
             {"id": 3, "subject": "Combine", "status": "pending", "blockedBy": [1, 2]},
         ], parallel
-        turn(api, session, "Reject invalid atomic batch update and complete batch", [
+        turn(api, session, "Reject invalid create status, reject invalid atomic batch update, and complete batch", [
+            [todo("create", subject="Bad status", status="completed")],
             [todo("update", updates=[{"id": 1, "status": "completed"}, {"id": 99, "status": "completed"}])],
             [todo("update", updates=[{"id": 1, "status": "completed"}, {"id": 2, "status": "completed"}, {"id": 3, "status": "completed"}])],
         ])

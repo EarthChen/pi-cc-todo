@@ -1,4 +1,4 @@
-import { TASK_ACTIONS, TASK_STATUSES, type TaskAction } from "./shared/state/state.ts";
+import { CREATE_TASK_STATUSES, TASK_ACTIONS, TASK_STATUSES, type TaskAction } from "./shared/state/state.ts";
 import type { TaskMutationParams } from "./shared/state/task-input.ts";
 
 const id = { type: "integer", minimum: 1, maximum: Number.MAX_SAFE_INTEGER } as const;
@@ -37,9 +37,17 @@ export const inputSchema = {
     includeDeleted: { type: "boolean" },
     tasks: {
       type: "array",
-      description: "Batch create independent tasks; omit the top-level subject.",
+      description: "Batch create independent tasks (each defaults to pending, or in_progress to start immediately); omit top-level subject and create fields.",
       minItems: 1,
-      items: { type: "object", required: ["subject"], additionalProperties: false, properties: createFields },
+      items: {
+        type: "object",
+        required: ["subject"],
+        additionalProperties: false,
+        properties: {
+          ...createFields,
+          status: { type: "string", enum: [...CREATE_TASK_STATUSES] },
+        },
+      },
     },
     updates: {
       type: "array",
