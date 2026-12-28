@@ -30,6 +30,7 @@ import type { ExtensionAPI, ExtensionUIContext } from "@earendil-works/pi-coding
 import { selectIsBatchCompleted, selectVisibleTasks } from "../core/state/selectors.ts";
 import { TOOL_NAME } from "../core/state/state.ts";
 import { retireCompletedTasks } from "../core/state/state-reducer.ts";
+import { POST_DISCOVERY_NUDGE, POST_DISCOVERY_NUDGE_TOOL_TURNS } from "../core/tool/guidelines.ts";
 import { getClearCompletedOnNewBatch, getKeepCompleted } from "./config.ts";
 import { replayFromBranch, STATE_ENTRY_TYPE } from "./session/replay.ts";
 import { createTodoStore, sid } from "./session/store.ts";
@@ -85,6 +86,7 @@ export default function (pi: ExtensionAPI, importOverlay?: TodoOverlayImporter) 
 	// Pi auto-retries and auto-compacts between `agent_end` and the real idle
 	// point, and `agent.continue()` emits `agent_start` again mid-run.
 	const retirementPending = new Set<string>();
+	const discoveryRuns = new Map<string, { toolTurns: number; sawTodo: boolean; nudged: boolean }>();
 
 	const isPrimarySession = (id: string): boolean => {
 		const active = store.getActiveRenderSession();
@@ -195,8 +197,13 @@ export default function (pi: ExtensionAPI, importOverlay?: TodoOverlayImporter) 
 	pi.on("session_shutdown", async (_event, ctx) => {
 		const s = trySid(ctx) ?? "";
 		store.evictSession(s);
-		if (s === "") retirementPending.clear();
-		else retirementPending.delete(s);
+		if (s === "") {
+			retirementPending.clear();
+			discoveryRuns.clear();
+		} else {
+			retirementPending.delete(s);
+			discoveryRuns.delete(s);
+		}
 		if (s === "" || s === store.getActiveRenderSession()) {
 			clearTimeout(prewarmTimer);
 			lifecycleGeneration++;
@@ -212,8 +219,14 @@ export default function (pi: ExtensionAPI, importOverlay?: TodoOverlayImporter) 
 
 	// Reads live store state at render time; do NOT call replayFromBranch here
 	// (branch is stale — message_end runs after tool_execution_end).
-	pi.on("tool_execution_end", async (event) => {
-		if (event.toolName !== TOOL_NAME || event.isError) return;
+	pi.on("tool_execution_end", async (event, ctx) => {
+		if (event.toolName !== TOOL_NAME) return;
+		const id = trySid(ctx);
+		if (id !== undefined) {
+			const run = discoveryRuns.get(id);
+			if (run) run.sawTodo = true;
+		}
+		if (event.isError) return;
 		try {
 			await updateTodoOverlay();
 		} catch (e) {
@@ -222,9 +235,43 @@ export default function (pi: ExtensionAPI, importOverlay?: TodoOverlayImporter) 
 		}
 	});
 
+	pi.on("turn_end", (event, ctx) => {
+		const id = trySid(ctx);
+		if (id === undefined) return;
+		const run = discoveryRuns.get(id);
+		if (!run) return;
+		if (Array.isArray(event.toolResults) && event.toolResults.length > 0) {
+			run.toolTurns++;
+		}
+	});
+
+	// After brief initial discovery (2 tool-using turns) with no todo list yet,
+	// attach a one-shot ephemeral reminder to the trailing toolResult so open-ended
+	// prompts can still commit concrete milestones without persisting transcript clutter.
+	pi.on("context", (event, ctx) => {
+		const id = trySid(ctx);
+		if (id === undefined) return;
+		const run = discoveryRuns.get(id);
+		if (!run || run.nudged || run.sawTodo || run.toolTurns < POST_DISCOVERY_NUDGE_TOOL_TURNS) return;
+		if (selectVisibleTasks(store.getState(id)).length > 0) return;
+		if (!Array.isArray(event.messages) || event.messages.length === 0) return;
+		const lastIdx = event.messages.length - 1;
+		const last = event.messages[lastIdx];
+		if (!last || last.role !== "toolResult" || !Array.isArray(last.content)) return;
+		run.nudged = true;
+		const messages = [...event.messages];
+		messages[lastIdx] = {
+			...last,
+			content: [...last.content, { type: "text", text: `\n\n${POST_DISCOVERY_NUDGE}` }],
+		};
+		return { messages };
+	});
+
 	pi.on("agent_settled", async (_event, ctx) => {
 		const id = trySid(ctx);
-		if (id === undefined || !isPrimarySession(id)) return;
+		if (id === undefined) return;
+		discoveryRuns.delete(id);
+		if (!isPrimarySession(id)) return;
 		// Arm retirement only when the ENTIRE batch is finished (`completed` with
 		// zero `pending` / `in_progress`), so multi-turn batches keep `Todos (2/4)`.
 		syncIdleRetirement(id, true);
@@ -232,10 +279,12 @@ export default function (pi: ExtensionAPI, importOverlay?: TodoOverlayImporter) 
 
 	pi.on("agent_start", async (_event, ctx) => {
 		const id = trySid(ctx);
-		if (id === undefined || !isPrimarySession(id)) return;
-		if (!retirementPending.delete(id)) return;
-		if (retireCompleted(id) && id === store.getActiveRenderSession()) {
-			await updateTodoOverlay();
+		if (id === undefined) return;
+		if (isPrimarySession(id) && retirementPending.delete(id)) {
+			if (retireCompleted(id) && id === store.getActiveRenderSession()) {
+				await updateTodoOverlay();
+			}
 		}
+		discoveryRuns.set(id, { toolTurns: 0, sawTodo: false, nudged: false });
 	});
 }

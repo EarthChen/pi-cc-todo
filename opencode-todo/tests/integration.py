@@ -37,7 +37,12 @@ class Model(BaseHTTPRequestHandler):
             for msg in request.get("messages", [])
             if msg.get("role") == "system"
         )
-        tool_requests.put(([tool.get("function", {}).get("name") for tool in request.get("tools", [])], system_text))
+        non_system_text = "\n".join(
+            str(msg.get("content", ""))
+            for msg in request.get("messages", [])
+            if msg.get("role") != "system"
+        )
+        tool_requests.put(([tool.get("function", {}).get("name") for tool in request.get("tools", [])], system_text, non_system_text))
         calls = model_replies.get_nowait() if not model_replies.empty() else []
         if calls:
             delta = {"tool_calls": [
@@ -173,13 +178,18 @@ def run_test(executable, home, workspace, model_port):
         api(f"/api/session/{session}/prompt", {"text": text})
         wait(api, session)
         assert model_replies.empty(), "The model did not reach every fixture step"
-        tools, system_text = tool_requests.get_nowait()
+        observed = []
+        while not tool_requests.empty():
+            observed.append(tool_requests.get_nowait())
+        assert observed, "Expected at least one model request"
+        tools, system_text, _ = observed[0]
         other = "todowrite" if expected_tool == "todo" else "todo"
         assert expected_tool in tools and other not in tools, tools
         if expected_tool == "todo":
             assert "## Todo\n- Proactively call todo(action:'create')" in system_text, system_text[:300]
         else:
             assert "## Todo\n- Proactively call todo(action:'create')" not in system_text, system_text[:300]
+        return observed
 
     def todo(action, **fields):
         return "todo", {"action": action, **fields}
@@ -263,7 +273,20 @@ def run_test(executable, home, workspace, model_port):
         ])
         done_parallel = get(api, session)
         assert all(row["status"] == "completed" for row in done_parallel) and len(done_parallel) == 3, done_parallel
-        print("Restart, per-session storage, compaction, next-run retirement, batch delete, batch update and fresh ID reset: passed")
+
+        # Post-discovery one-shot nudge: after 2 non-todo tool steps with no tasks, step 3 gets the ephemeral reminder once.
+        nudge_session = api("/api/session", {"title": "Nudge fixture", "model": MODEL})["data"]["id"]
+        nudge_obs = turn(api, nudge_session, "Explore codebase deeply", [
+            [("glob", {"pattern": "*"})],
+            [("glob", {"pattern": "*.md"})],
+            [("glob", {"pattern": "*.ts"})],
+        ])
+        assert len(nudge_obs) == 4, len(nudge_obs)
+        assert "<system-reminder>" not in nudge_obs[0][2]
+        assert "<system-reminder>" not in nudge_obs[1][2]
+        assert "<system-reminder>" in nudge_obs[2][2] and 'todo(action:"create")' in nudge_obs[2][2], nudge_obs[2][2]
+        assert "<system-reminder>" not in nudge_obs[3][2], "nudge must be ephemeral and one-shot"
+        print("Restart, per-session storage, compaction, next-run retirement, batch delete, batch update, post-discovery nudge and fresh ID reset: passed")
 
     configure(home, model_port, enabled=False)
     with service(executable, home, workspace) as api:

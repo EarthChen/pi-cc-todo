@@ -502,6 +502,40 @@ test("session_tree and idle reload resync retirementPending to the active branch
 	}
 });
 
+test("post-discovery nudge fires once after two non-todo tool turns and stays silent otherwise", async () => {
+	const h = await setupExtension();
+	const makeMessages = () => [
+		{ role: "user", content: [{ type: "text", text: "analyze repo" }] },
+		{ role: "toolResult", toolName: "read", content: [{ type: "text", text: "file body" }], isError: false },
+	];
+
+	await h.emit("agent_start");
+	// Turn 1 & Turn 2 (toolTurns 0 -> 1): no nudge yet.
+	assert.equal(await h.emit("context", { messages: makeMessages() }), undefined);
+	await h.emit("turn_end", { turnIndex: 0, toolResults: [{ role: "toolResult" }] });
+	assert.equal(await h.emit("context", { messages: makeMessages() }), undefined);
+	await h.emit("turn_end", { turnIndex: 1, toolResults: [{ role: "toolResult" }] });
+
+	// Turn 3 (toolTurns === 2): fires once ephemerally without mutating input array.
+	const turn3Input = makeMessages();
+	const nudged = await h.emit("context", { messages: turn3Input });
+	assert.ok(nudged?.messages, "expected ephemeral nudge on turn 3");
+	assert.equal(turn3Input[1].content.length, 1, "original message array untouched");
+	assert.match(nudged.messages[1].content.at(-1).text, /<system-reminder>[\s\S]*todo\(action:"create"\)/);
+
+	// Turn 4: never repeats in the same run.
+	await h.emit("turn_end", { turnIndex: 2, toolResults: [{ role: "toolResult" }] });
+	assert.equal(await h.emit("context", { messages: makeMessages() }), undefined);
+	await h.emit("agent_settled", { aborted: false });
+
+	// Next run: calling todo on turn 1 suppresses the turn-3 nudge completely.
+	await h.emit("agent_start");
+	await h.callTodo({ action: "create", subject: "already planned" });
+	await h.emit("turn_end", { turnIndex: 0, toolResults: [{ role: "toolResult" }] });
+	await h.emit("turn_end", { turnIndex: 1, toolResults: [{ role: "toolResult" }] });
+	assert.equal(await h.emit("context", { messages: makeMessages() }), undefined);
+});
+
 test("todo tool metadata and default guidelines stay within a minimalist Pi token budget", () => {
 	const { restore } = withConfig({});
 	try {

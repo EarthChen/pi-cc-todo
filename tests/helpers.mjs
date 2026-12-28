@@ -139,9 +139,12 @@ export function createExtensionHarness({ sessionId = "fg-session", idle = true }
 
 	async function emit(event, payload = {}, ctxOverrides = {}) {
 		const ctx = makeCtx(ctxOverrides);
+		let lastResult;
 		for (const handler of handlers.get(event) ?? []) {
-			await handler({ type: event, ...payload }, ctx);
+			const res = await handler({ type: event, ...payload }, ctx);
+			if (res !== undefined) lastResult = res;
 		}
+		return lastResult;
 	}
 
 	async function callTodo(rawParams, ctxOverrides = {}) {

@@ -75,6 +75,7 @@ declare module "@opencode/plugin" {
 				handler: (event: {
 					sessionID: string;
 					system: Array<{ type: "text"; text: string; metadata?: Record<string, unknown> }>;
+					messages?: Array<Record<string, unknown>>;
 					tools?: Record<string, unknown>;
 				}) => void | Promise<void>,
 			): Promise<void>;
