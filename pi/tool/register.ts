@@ -4,7 +4,7 @@ import { TOOL_NAME, type TaskAction, type TaskState } from "../../core/state/sta
 import { applyTaskMutation, changesState, type Op } from "../../core/state/state-reducer.ts";
 import type { TaskMutationParams } from "../../core/state/task-input.ts";
 import { formatContent } from "../../core/tool/format-content.ts";
-import { DEFAULT_PROMPT_GUIDELINES, DEFAULT_PROMPT_SNIPPET } from "../../core/tool/guidelines.ts";
+import { DEFAULT_PROMPT_GUIDELINES as sharedGuidelines, DEFAULT_PROMPT_SNIPPET } from "../../core/tool/guidelines.ts";
 import { loadConfig, validateGuidanceFields } from "../config.ts";
 import { STATE_ENTRY_TYPE, type TaskDetails } from "../session/replay.ts";
 import { sid, type TodoStore } from "../session/store.ts";
@@ -12,7 +12,14 @@ import { renderTodoCall, renderTodoResult } from "../tui/format.ts";
 import { prepareTodoArguments } from "./normalize-params.ts";
 import { TOOL_LABEL, TodoParamsSchema } from "./types.ts";
 
-export { DEFAULT_PROMPT_GUIDELINES, DEFAULT_PROMPT_SNIPPET };
+export { DEFAULT_PROMPT_SNIPPET };
+
+// OpenCode consumes the shared defaults but has no pause inputs.
+export const DEFAULT_PROMPT_GUIDELINES = [
+	sharedGuidelines[0],
+	"Keep active task(s) in_progress (with activeForm) — usually one, or multiple when truly parallel — mark completed right away (updates[] for multi-task switches).",
+	"Never complete partial work. Use blocked (needs input) or waiting (external work) with reason (1–200 chars). When plans change or a route is dropped, delete superseded tasks (id/ids) or clear if replacing all.",
+];
 
 function selectTodoTransition(op: Op, state: TaskState) {
 	if (op.kind === "create") {
@@ -32,7 +39,7 @@ function selectTodoTransition(op: Op, state: TaskState) {
 	const statusChanges = op.updates.filter((u) => u.changed && u.fromStatus !== u.toStatus);
 	if (statusChanges.length === 0) return undefined;
 	const completed = statusChanges.filter((u) => u.toStatus === "completed");
-	const started = statusChanges.filter((u) => u.fromStatus === "pending" && u.toStatus === "in_progress");
+	const started = statusChanges.filter((u) => u.toStatus === "in_progress");
 	const chosen = completed.at(-1) ?? started.at(-1) ?? statusChanges.at(-1);
 	if (!chosen) return undefined;
 	return {
@@ -67,7 +74,7 @@ export function registerTodoTool(pi: ExtensionAPI, store: TodoStore): void {
 		name: TOOL_NAME,
 		label: TOOL_LABEL,
 		description:
-			"Manage a live task list for multi-step work (3+ phases/steps; skip 1-2 step requests). Actions: create (subject or tasks[]), update (id or updates[]), list, get, delete (id or ids[] for obsolete tasks; finished lists auto-retire), clear.",
+			"Track 3+ steps. Create (subject/tasks[]), update (id/updates[]), list, get, delete (id/ids[]), clear. Completed lists auto-retire.",
 		promptSnippet: guidance.promptSnippet ?? DEFAULT_PROMPT_SNIPPET,
 		promptGuidelines: guidance.promptGuidelines ?? DEFAULT_PROMPT_GUIDELINES,
 		parameters: TodoParamsSchema,
