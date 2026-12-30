@@ -7,9 +7,29 @@ import { COLLAPSE_KEY_OFF, resolveCollapseKey } from "../config.ts";
 import { formatCommandTaskLine, formatStatusLabel } from "./format.ts";
 import type { TodoOverlay } from "./todo-overlay.ts";
 
-export function registerTodosCommand(pi: ExtensionAPI, store: TodoStore, refresh: () => Promise<void>): void {
+const subcommands = [
+	{ value: "archive", description: "Save open work and start an empty list" },
+	{ value: "unresolved", description: "Show unresolved tasks in archived batches" },
+	{ value: "restore", description: "Restore an archived batch into an empty list" },
+];
+
+export function registerTodosCommand(
+	pi: ExtensionAPI,
+	store: TodoStore,
+	refresh: () => Promise<void>,
+	restoreIds: () => string[],
+): void {
 	pi.registerCommand("todos", {
 		description: "Show todos or manage batches: archive | unresolved | restore <archive-id>",
+		getArgumentCompletions(prefix) {
+			const args = prefix.trimStart();
+			const restore = /^restore\s+(\S*)$/.exec(args);
+			// Pi replaces the entire argument prefix, not just the ID.
+			const items = restore
+				? restoreIds().filter(id => id.startsWith(restore[1])).map(id => ({ value: `restore ${id}`, label: id }))
+				: subcommands.filter(item => item.value.startsWith(args)).map(item => ({ ...item, label: item.value }));
+			return items.length ? items : null;
+		},
 		handler: async (args, ctx) => {
 			if (!ctx.hasUI) {
 				ctx.ui.notify("/todos requires interactive mode", "error");

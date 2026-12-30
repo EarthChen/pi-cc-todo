@@ -105,6 +105,10 @@ open tasks so superseded routes are easy to clean up.
 
 ### Explicit batch handoff in Pi
 
+In Pi's TUI, type `/todos ` to see subcommands and press Tab to complete a
+prefix. Type `/todos restore ` to see available archive IDs on the current
+branch when idle with an empty list. Bare `/todos` still shows the active list.
+
 In an idle interactive session:
 
 - `/todos archive` saves the current checklist if it has unresolved work and

@@ -11,7 +11,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test, { beforeEach } from "node:test";
-import { createExtensionHarness, loadModule } from "./helpers.mjs";
+import { createExtensionHarness, findPiInstall, loadModule } from "./helpers.mjs";
 
 const reducer = await loadModule("core/state/state-reducer.ts");
 const selectors = await loadModule("core/state/selectors.ts");
@@ -275,6 +275,88 @@ async function todos(h, args) {
 	await h.commands.get("todos").handler(args, h.makeCtx());
 	return h.notifications.at(-1).message;
 }
+
+test("/todos completes subcommands via Pi without running the command", async () => {
+	const h = await setupExtension();
+	const { CombinedAutocompleteProvider } = await import(findPiInstall().piTui);
+	const provider = new CombinedAutocompleteProvider([{ name: "todos", ...h.commands.get("todos") }], process.cwd());
+	const suggest = line => provider.getSuggestions([line], 0, line.length, { signal: new AbortController().signal });
+	const all = await suggest("/todos ");
+	assert.ok(all, "expected /todos subcommand suggestions");
+	assert.deepEqual(all.items.map(i => i.value), ["archive", "unresolved", "restore"]);
+	assert.ok(all.items.every(i => i.description && i.label === i.value));
+	const line = "/todos ar";
+	const match = await suggest(line);
+	assert.deepEqual(match.items.map(i => i.value), ["archive"]);
+	assert.deepEqual(provider.applyCompletion([line], 0, line.length, match.items[0], match.prefix).lines, ["/todos archive"]);
+	assert.equal(await suggest("/todos unknown"), null);
+	assert.equal(await suggest("/todos archive "), null);
+	assert.equal(await suggest("/todos restore "), null);
+	assert.deepEqual(h.branch, []);
+	assert.deepEqual(h.notifications, []);
+	assert.match(await todos(h, ""), /No todos/);
+});
+
+test("restore completion reads only outstanding IDs on the live, restorable branch", async () => {
+	const h = await setupExtension();
+	const complete = h.commands.get("todos").getArgumentCompletions;
+	await h.callTodo({ action: "create", subject: "private task" });
+	const restore = (await todos(h, "archive")).match(/restore [\w-]+/)[0];
+	const archived = structuredClone(h.branch);
+	const items = await complete("restore ");
+	assert.deepEqual(items.map(i => i.value), [restore]);
+	assert.doesNotMatch(JSON.stringify(items), /private task/);
+	assert.deepEqual(await complete(restore.slice(0, 15)), items);
+	assert.equal(await complete("restore invalid"), null);
+	assert.equal(await complete(`${restore} extra`), null);
+	assert.deepEqual(h.branch, archived);
+	h.setIdle(false);
+	assert.equal(await complete("restore "), null);
+	h.setIdle(true);
+	h.branch.length = 0; // An empty sibling branch must not inherit the previous IDs.
+	await h.emit("session_tree");
+	assert.equal(await complete("restore "), null);
+	h.branch.splice(0, h.branch.length, ...archived);
+	await h.emit("session_tree");
+	assert.deepEqual(await complete("restore "), items);
+	await todos(h, restore);
+	assert.equal(await complete("restore "), null);
+	await todos(h, "archive");
+	const next = await complete("restore ");
+	assert.equal(next.length, 1);
+	assert.notEqual(next[0].value, restore);
+	const { writeToken } = (await h.callTodo({ action: "list" })).details;
+	await h.callTodo({ action: "create", subject: "active", writeToken });
+	assert.equal(await complete("restore "), null);
+});
+
+test("restore suggestions fail closed without a valid foreground session", async () => {
+	const h = createExtensionHarness();
+	let manager;
+	h.pi.on("session_start", (_event, ctx) => { manager = ctx.sessionManager; });
+	initExtension(h.pi, async () => overlayMod);
+	const complete = h.commands.get("todos").getArgumentCompletions;
+	assert.equal(await complete("restore "), null);
+	await h.emit("session_start");
+	await h.callTodo({ action: "create", subject: "private" });
+	await todos(h, "archive");
+	assert.equal((await complete("restore ")).length, 1);
+	await h.emit("session_start", {}, { sid: "other-ui" });
+	assert.equal(await complete("restore "), null);
+	await h.emit("session_start", { reason: "reload" });
+	assert.equal((await complete("restore ")).length, 1);
+	const original = manager.getSessionId;
+	manager.getSessionId = () => "another-session";
+	assert.equal(await complete("restore "), null);
+	manager.getSessionId = original;
+	manager.getBranch = () => { throw new Error("stale after session replacement"); };
+	assert.equal(await complete("restore "), null);
+	await h.emit("session_shutdown");
+	assert.equal(await complete("restore "), null);
+	await h.emit("session_start", {}, { hasUI: false, sid: "child" });
+	assert.equal(await complete("restore "), null);
+	assert.equal((await complete("un"))[0].value, "unresolved");
+});
 
 test("archive is explicit, branch-local and restores the entire dependency graph exactly once", async () => {
 	const h = await setupExtension();
