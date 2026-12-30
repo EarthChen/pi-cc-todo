@@ -33,7 +33,7 @@ import { retireCompletedTasks } from "../core/state/state-reducer.ts";
 import { POST_DISCOVERY_NUDGE, POST_DISCOVERY_NUDGE_TOOL_TURNS } from "../core/tool/guidelines.ts";
 import { getClearCompletedOnNewBatch, getKeepCompleted } from "./config.ts";
 import { replayFromBranch, STATE_ENTRY_TYPE } from "./session/replay.ts";
-import { createTodoStore, sid } from "./session/store.ts";
+import { createTodoStore, newBatch, sid } from "./session/store.ts";
 import { registerTodoTool } from "./tool/register.ts";
 import { registerCollapseShortcut, registerTodosCommand } from "./tui/commands.ts";
 import {
@@ -102,8 +102,9 @@ export default function (pi: ExtensionAPI, importOverlay?: TodoOverlayImporter) 
 		if (!getClearCompletedOnNewBatch()) return false;
 		const state = store.getState(id);
 		if (!selectIsBatchCompleted(state)) return false;
-		const next = retireCompletedTasks(state, getKeepCompleted());
-		if (next === state) return false;
+		const retired = retireCompletedTasks(state, getKeepCompleted());
+		if (retired === state) return false;
+		const next = state.batchId ? { ...retired, ...newBatch() } : retired;
 
 		// Persist before committing in-memory state so an invalidated runner proxy
 		// never leaves store and session log out of sync.
@@ -111,8 +112,7 @@ export default function (pi: ExtensionAPI, importOverlay?: TodoOverlayImporter) 
 			pi.appendEntry(STATE_ENTRY_TYPE, {
 				action: next.tasks.length === 0 ? "clear" : "delete",
 				params: { reason: "retire-completed-on-new-batch" },
-				tasks: next.tasks,
-				nextId: next.nextId,
+				...next,
 			});
 		} catch (e) {
 			if (!isStaleCtxError(e)) throw e;
@@ -135,7 +135,7 @@ export default function (pi: ExtensionAPI, importOverlay?: TodoOverlayImporter) 
 	}
 
 	registerTodoTool(pi, store);
-	registerTodosCommand(pi, (ctx) => store.getState(sid(ctx)));
+	registerTodosCommand(pi, store, updateTodoOverlay);
 	registerCollapseShortcut(pi, () => todoOverlay);
 
 	// Re-key a session's slot from its branch, then refresh the overlay only when

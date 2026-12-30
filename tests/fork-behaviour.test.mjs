@@ -271,6 +271,121 @@ async function setupExtension() {
 	return h;
 }
 
+async function todos(h, args) {
+	await h.commands.get("todos").handler(args, h.makeCtx());
+	return h.notifications.at(-1).message;
+}
+
+test("archive is explicit, branch-local and restores the entire dependency graph exactly once", async () => {
+	const h = await setupExtension();
+	await h.callTodo({ action: "create", subject: "approval", metadata: { blocked: "sign-off" } });
+	await h.callTodo({ action: "create", subject: "ship", blockedBy: [1], owner: "ops" });
+	await h.callTodo({ action: "create", subject: "finished" });
+	const original = await h.callTodo({ action: "update", id: 3, status: "completed" });
+	const before = structuredClone(h.branch);
+	await h.emit("agent_settled", { aborted: false });
+	await h.emit("agent_start");
+	assert.deepEqual(h.branch, before);
+	assert.match(await todos(h, "archive"), /archived/i);
+	assert.deepEqual((await h.callTodo({ action: "list" })).details.tasks, []);
+	const archived = structuredClone(h.branch);
+	h.branch.splice(0, h.branch.length, ...before);
+	await h.emit("session_tree");
+	assert.match(await todos(h, "unresolved"), /no archived/i);
+	h.branch.splice(0, h.branch.length, ...archived);
+	await h.emit("session_tree");
+	await h.emit("session_compact");
+	await h.emit("session_start", { reason: "reload" });
+	const summary = await todos(h, "unresolved");
+	assert.match(summary, /approval[\s\S]*ship/);
+	assert.doesNotMatch(summary, /finished/);
+	const restore = summary.match(/restore [\w-]+/)[0];
+	assert.match(await todos(h, restore), /restored/i);
+	assert.deepEqual((await h.callTodo({ action: "list" })).details.tasks, original.details.tasks);
+	await h.emit("session_compact");
+	assert.match(await todos(h, "unresolved"), /no archived/i);
+	assert.match(await todos(h, restore), /not found|not empty/i);
+});
+
+test("guarded batches reject late and unscoped writes even after restore and ID reuse", async () => {
+	const h = await setupExtension();
+	await h.callTodo({ action: "create", subject: "old" });
+	await todos(h, "archive");
+	const list = () => h.callTodo({ action: "list" });
+	const first = (await list()).details;
+	assert.ok(first.batchId && first.writeToken);
+	const made = await h.callTodo({ action: "create", subject: "middle", writeToken: first.writeToken });
+	assert.equal(made.details.tasks[0].id, 1);
+	assert.equal(made.details.batchId, first.batchId);
+	const restore = (await todos(h, "unresolved")).match(/restore [\w-]+/)[0];
+	assert.match(await todos(h, restore), /not empty/i);
+	await todos(h, "archive");
+	const current = (await list()).details;
+	assert.notEqual(current.batchId, first.batchId);
+	const created = await h.callTodo({ action: "create", subject: "new", writeToken: current.writeToken });
+	await h.emit("session_start", { reason: "reload" });
+	const count = () => h.branch.filter(e => e.type === "custom").length;
+	const before = count();
+	for (const mutation of [
+		{ action: "update", id: 1, status: "completed" }, { action: "delete", ids: [1] },
+		{ action: "update", updates: [{ id: 1, subject: "wrong" }] }, { action: "clear" },
+		{ action: "create", subject: "late" },
+	]) {
+		for (const writeToken of [undefined, made.details.writeToken, current.writeToken]) {
+			const rejected = await h.callTodo({ ...mutation, writeToken });
+			assert.match(rejected.details.error, /writeToken/);
+		}
+	}
+	assert.equal(count(), before);
+	assert.equal((await list()).details.tasks[0].subject, "new");
+	await h.callTodo({ action: "clear", writeToken: created.details.writeToken });
+	assert.notEqual((await list()).details.batchId, current.batchId);
+	await todos(h, restore);
+	const restored = await list();
+	assert.equal(restored.details.tasks[0].subject, "old");
+	assert.notEqual(restored.details.batchId, first.batchId);
+	assert.match(restored.content[0].text, new RegExp(restored.details.writeToken));
+	const done = await h.callTodo({ action: "update", id: 1, status: "completed", writeToken: restored.details.writeToken });
+	assert.equal(done.details.tasks[0].status, "completed");
+	await h.emit("agent_settled", { aborted: false });
+	await h.emit("agent_start");
+	const retired = await list();
+	assert.deepEqual(retired.details.tasks, []);
+	assert.ok(retired.details.batchId && retired.details.batchId !== restored.details.batchId);
+	assert.match(await todos(h, "unresolved"), /middle/);
+});
+
+test("divergent branches cannot apply a delayed delete to a different task with the same ID", async () => {
+	const h = await setupExtension();
+	await h.callTodo({ action: "create", subject: "initial" });
+	await todos(h, "archive");
+	const base = structuredClone(h.branch);
+	const empty = (await h.callTodo({ action: "list" })).details;
+	const create = subject => h.callTodo({ action: "create", subject, writeToken: empty.writeToken });
+	const a = await create("branch A");
+	h.branch.splice(0, h.branch.length, ...base);
+	await h.emit("session_tree");
+	const b = await create("branch B");
+	assert.equal(a.details.tasks[0].id, b.details.tasks[0].id);
+	assert.equal(a.details.batchId, b.details.batchId);
+	assert.notEqual(a.details.writeToken, b.details.writeToken);
+	const late = await h.callTodo({ action: "delete", id: 1, writeToken: a.details.writeToken });
+	assert.match(late.details.error, /writeToken/);
+	assert.equal((await h.callTodo({ action: "list" })).details.tasks[0].subject, "branch B");
+});
+
+test("archive rejects busy sessions and failed persistence never clears active work", async () => {
+	const h = await setupExtension();
+	await h.callTodo({ action: "create", subject: "keep" });
+	h.setIdle(false);
+	assert.match(await todos(h, "archive"), /idle/i);
+	h.setIdle(true);
+	h.pi.appendEntry = () => { throw new Error("disk full"); };
+	await assert.rejects(todos(h, "archive"), /disk full/);
+	assert.equal((await h.callTodo({ action: "list" })).details.tasks[0].subject, "keep");
+	assert.match(await todos(h, "unresolved"), /no archived/i);
+});
+
 test("only the call that commits a status change returns a transient integration receipt", async () => {
 	const h = await setupExtension();
 	const cue = result => result.details.piCcTodoTransition;
